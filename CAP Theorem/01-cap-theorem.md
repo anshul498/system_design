@@ -30,3 +30,44 @@ Result: You are Available (you answered both customers), but you are not Consist
 
 Why does this matter?
 If you are building a banking app, you choose CP because showing an incorrect balance is worse than the app being temporarily down. If you are building a social media feed, you choose AP because it’s better for a user to see an old post than to see a "System Error" page.
+
+
+
+## CP Systems — Choosing Consistency
+
+### What CP Means
+
+CP systems prioritize **consistency over availability** during partitions.  
+If the system cannot guarantee correct data, it prefers to **reject requests** rather than return stale or conflicting results.
+
+---
+
+## How CP Systems Work Internally
+
+Most CP systems rely on:
+
+- **Leader-based replication**
+- **Quorum-based consensus protocols** such as **Raft** or **Paxos**
+
+### Write Path
+
+1. A single node is elected as the **leader**
+2. All writes go through the leader
+3. The leader replicates the write to followers
+4. The write is committed only after a **majority (quorum)** acknowledges it
+
+### Example: 5-Node Cluster
+
+- Total nodes: 5
+- Majority (quorum): 3
+- Leader requires acknowledgments from **at least 2 followers**
+- Only then does it return success to the client
+
+This guarantees that committed data cannot be lost during leader changes.
+
+---
+
+## CP Systems During a Network Partition
+
+### Partition Scenario
+
