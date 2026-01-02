@@ -523,3 +523,353 @@ Latency is paid on **every request**.
 | Hybrid workloads | Tunable systems |
 
 ---
+
+
+# Consistency Models in Distributed Systems
+
+## Why Consistency Models Matter
+
+When data is replicated across machines, **perfect consistency is not automatic**.
+Consistency models define **what guarantees a system provides about the visibility and ordering of updates**.
+In interviews, this question often appears as:
+> “If I write data and immediately read it, what do I see?”
+The answer depends entirely on the **consistency model**.
+
+---
+
+## The Consistency Spectrum
+
+From strongest to weakest:
+
+1. **Strong Consistency**
+2. **Linearizability**
+3. **Sequential Consistency**
+4. **Causal Consistency**
+5. **Session Consistency**
+   - Read-your-writes
+   - Monotonic reads
+6. **Eventual Consistency**
+
+Stronger consistency ⇒ more coordination ⇒ higher latency  
+Weaker consistency ⇒ better performance ⇒ more anomalies
+
+---
+
+## 1. Strong Consistency
+
+### Definition
+
+Once a write completes, **all subsequent reads return the latest value**, regardless of which replica is contacted.
+The system behaves as if:
+- There is a **single copy of the data**
+- Operations execute **one at a time**
+
+---
+
+### Example
+
+Time 1: Client A writes x = 10
+Time 2: Client B reads x → always sees 10
+
+No stale reads are possible.
+
+---
+
+### How It’s Implemented
+
+- Leader-based replication
+- Quorum consensus (Raft / Paxos)
+- Often synchronous replication
+
+---
+
+### Pros & Cons
+
+✅ Simple mental model  
+✅ Correct for financial and metadata workloads  
+❌ Higher latency  
+❌ Reduced availability during partitions  
+
+---
+
+### Real Systems
+
+- Google Spanner
+- etcd
+- ZooKeeper
+- CockroachDB
+
+---
+
+## 2. Linearizability (Strongest Practical Guarantee)
+
+### Definition
+
+Operations appear to occur **atomically at a single point in time** between request and response.
+
+Linearizability adds **real-time ordering** to strong consistency.
+
+---
+
+### Example
+
+Client A writes x = 5 at 10:00
+Client B reads x at 10:01 → must see 5
+
+
+If B’s read starts after A’s write completes, it **must** see the new value.
+
+---
+
+### Why Interviewers Care
+
+- Gold standard for correctness
+- Required for locks, leader election, coordination
+
+---
+
+### Trade-off
+
+- Requires global coordination
+- Expensive across regions
+
+---
+
+## 3. Sequential Consistency
+
+### Definition
+
+All clients see operations in **the same order**, but that order may not match real time.
+
+---
+
+### Example
+
+Client A writes x = 1
+Client B writes x = 2
+
+All clients see either:
+1 → 2
+or
+2 → 1
+
+
+But not mixed orders.
+
+---
+
+### Difference from Linearizability
+
+- Linearizability respects **wall-clock time**
+- Sequential consistency does **not**
+
+Sequential consistency is weaker but faster.
+
+---
+
+## 4. Causal Consistency
+
+### Definition
+
+Writes that are **causally related** are seen in the same order by all clients.  
+Writes that are **independent** may be seen in different orders.
+
+---
+
+### Example (Causality)
+
+A: post = "Hello"
+B: comment = "Nice post"
+
+
+Order doesn’t matter.
+
+---
+
+### How It’s Implemented
+
+- Version vectors
+- Dependency tracking
+- Metadata propagation
+
+---
+
+### Pros & Cons
+
+✅ Preserves user intuition  
+✅ Less coordination than strong consistency  
+❌ More complex to implement  
+
+---
+
+### Real Systems
+
+- Dynamo-style systems
+- Cosmos DB (causal mode)
+- Some social media backends
+
+---
+
+## 5. Session Consistency (Client-Centric Guarantees)
+
+Session consistency applies **per client**, not globally.
+
+Very common in real systems.
+
+---
+
+### a) Read-Your-Writes Consistency
+
+**Guarantee:**  
+A client always sees its own writes.
+
+---
+
+#### Example
+
+User updates profile picture
+Immediately refreshes page
+
+
+User must see the new picture.
+
+---
+
+### b) Monotonic Reads
+
+**Guarantee:**  
+Once a client sees a value, it never sees an older one.
+
+---
+
+#### Example
+
+Read x = 5
+Later read x → cannot be 4
+
+
+---
+
+### Why This Matters
+
+- Improves UX
+- Easier to implement than global consistency
+- Often “good enough” for applications
+
+---
+
+### Real Systems
+
+- Cassandra (with client session routing)
+- DynamoDB
+- Many cache + DB architectures
+
+---
+
+## 6. Eventual Consistency
+
+### Definition
+
+If no new writes occur, **all replicas eventually converge to the same value**.
+
+No guarantee on *when* convergence happens.
+
+---
+
+### Example
+
+Replica A: x = 1
+Replica B: x = 2
+
+After sync → both become x = 2
+
+
+---
+
+### How Conflicts Are Resolved
+
+- Last-write-wins (timestamps)
+- Version vectors
+- Custom merge logic
+- CRDTs
+
+---
+
+### Pros & Cons
+
+✅ Extremely available  
+✅ Very low latency  
+❌ Stale reads possible  
+❌ Requires careful conflict handling  
+
+---
+
+### Real Systems
+
+- Cassandra
+- DynamoDB
+- Riak
+- Redis (replicated)
+
+---
+
+## Consistency vs Latency (Mental Model)
+
+| Consistency | Latency | Coordination |
+|-----------|--------|--------------|
+| Linearizable | High | Global quorum |
+| Strong | High | Leader + quorum |
+| Causal | Medium | Metadata tracking |
+| Session | Low | Client-aware |
+| Eventual | Very low | Async replication |
+
+---
+
+## Interview Traps (Very Important)
+
+### Trap 1
+❌ “Eventual consistency means data is wrong”
+
+✅ Correct:
+> “Eventual consistency means data may be temporarily stale but converges later.”
+
+---
+
+### Trap 2
+❌ “Strong consistency means no stale reads ever”
+
+✅ Correct:
+> “Strong consistency guarantees freshness after a write completes, not during failures or before quorum.”
+
+---
+
+### Trap 3
+❌ “We need strong consistency everywhere”
+
+✅ Correct:
+> “Different parts of the system need different consistency levels.”
+
+---
+
+## Choosing the Right Consistency Model
+
+| Use Case | Consistency |
+|--------|------------|
+| Payments | Linearizable |
+| Locks / Leader election | Linearizable |
+| User profile updates | Read-your-writes |
+| Feeds / likes | Causal |
+| Metrics / logs | Eventual |
+| Caches | Eventual |
+
+---
+
+## Key Takeaways
+
+- Consistency is a **spectrum**, not a binary choice
+- Stronger consistency costs latency and availability
+- Most real systems mix multiple consistency models
+- Interviewers look for **trade-off awareness**, not buzzwords
+
+---
+
