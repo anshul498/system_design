@@ -27,3 +27,6 @@ Option B: Choose Availability (AP)
 You tell the customer: "Sure! I've updated the title to 'Dogs' here." Meanwhile, if someone walks into the West Side library, they are told the title is still "Cats."
 
 Result: You are Available (you answered both customers), but you are not Consistent (the two libraries have different information).
+
+Why does this matter?
+If you are building a banking app, you choose CP because showing an incorrect balance is worse than the app being temporarily down. If you are building a social media feed, you choose AP because it’s better for a user to see an old post than to see a "System Error" page.
