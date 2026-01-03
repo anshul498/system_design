@@ -645,7 +645,7 @@ Fast systems accept temporary inconsistency to protect users
 
 # CAP: Failure Scenarios and Real-World Pitfalls
 
-Distributed systems don’t usually fail in clean, textbook ways. The hardest bugs come from *edge cases*—situations where the network is slow, clocks drift, or components behave almost correctly. This section rewrites common CAP failure modes with simpler language and fresh examples so the ideas stick.
+Distributed systems don’t usually fail in clean, textbook ways. The hardest bugs come from *edge cases*—situations where the network is slow, clocks drift, or components behave almost correctly.
 
 ## 1. Split Brain: When Consistency Breaks Down
 
@@ -769,7 +769,7 @@ CAP doesn’t talk about what happens *when there is no partition*.
 
 This explains why two systems can both be “CP or AP” yet feel very different in practice.
 
-## 6. Split Brain Timeline (Simplified)
+## 6. Split Brain Timeline
 
 1. Cluster: A, B, C  
    Leader: B (term 5)
