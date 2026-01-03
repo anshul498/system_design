@@ -524,6 +524,209 @@ Latency is paid on **every request**.
 
 ---
 
+## CAP Is Not One Decision for the Whole System
+
+When designing a distributed system, you do not label the entire system as CP or AP.
+
+> **This decision is NOT made once for the entire system.  
+It is made separately for each type of data.**
+
+Different data serves different business purposes:
+- Some data must **never be wrong** (money, inventory, permissions)
+- Some data must **always be available** (feeds, recommendations, telemetry)
+- Some data sits in between and can be **tuned per operation**
+
+Because of this, large-scale systems are broken into **subsystems**, each with its own:
+- Consistency requirements
+- Availability expectations
+- Latency targets
+- Failure behavior
+
+In practice, this means a single application can:
+- Reject requests in one part of the system to preserve correctness
+- Continue serving requests in another part to preserve user experience
+
+Understanding CAP at this level shifts the question from  
+**“Is my system CP or AP?”**  
+to  
+**“Which data can tolerate inconsistency, and which cannot?”**
+
+---
+
+## Think in Terms of Data Importance, Not Theory
+
+Large systems do not think in terms of “CP system” or “AP system”.
+
+They think:
+- “What happens if this data is wrong?”
+- “What happens if this data is unavailable?”
+
+Different answers lead to different designs.
+
+---
+
+## Example: Ride-Sharing Platform (Uber / Lyft Style)
+
+A ride-sharing app has many kinds of data, and they do **not** all need the same guarantees.
+
+---
+
+### Trip Creation and Payments (Consistency First → CP)
+
+This includes:
+- Creating a ride
+- Charging the user
+- Paying the driver
+
+Why consistency matters:
+- You must not charge a rider twice
+- You must not pay two drivers for one trip
+
+Typical design:
+- Leader-based database
+- Writes require confirmation from a majority of replicas
+- Strong consistency
+
+Example setup:
+- 5 replicas across multiple availability zones
+- At least 3 replicas must acknowledge a write
+- p99 write latency around 15–30 ms
+
+What happens during a network partition:
+- If the system cannot confirm correctness, it **rejects new trip requests**
+- Users may see errors instead of rides
+- This is acceptable because **wrong money movement is worse than downtime**
+
+---
+
+### Driver Location and ETA Updates (Availability First → AP)
+
+This includes:
+- Driver GPS updates
+- Estimated arrival time
+- Nearby driver lists
+
+Why availability matters:
+- Slightly outdated driver location is acceptable
+- Showing “no drivers available” due to consistency blocking is bad UX
+
+Typical design:
+- Eventually consistent storage
+- Replicas update asynchronously
+- Each zone serves requests independently
+
+Example behavior:
+- Normal read latency: 5–15 ms
+- During partition:
+  - Each zone keeps serving local data
+  - Some users may see slightly outdated ETAs for a short time
+
+Here, availability wins over strict correctness.
+
+---
+
+### User Sessions and App State (Tunable Consistency)
+
+Session data sits in the middle.
+
+Normal usage:
+- Eventually consistent reads
+- Fast response times (~5 ms)
+- System stays available during failures
+
+Sensitive flows (like confirming a payment):
+- Request strongly consistent reads
+- Slightly higher latency (~15 ms)
+- May fail during partitions
+
+This allows the system to:
+> Be fast most of the time, and correct when it matters
+
+---
+
+## Modern Systems Allow Per-Operation Choices
+
+Many modern databases allow tuning consistency per request:
+
+Examples:
+- DynamoDB: eventual or strong reads
+- Cassandra: ONE / QUORUM / ALL
+- MongoDB: configurable read and write concerns
+
+This means:
+- You don’t label a database as CP or AP
+- You **choose per operation**
+
+---
+
+## Real-World Scale Example: Video Streaming Platform
+
+A video streaming service handles massive traffic:
+- Hundreds of millions of users
+- Millions of events per second
+
+Different data types behave differently:
+
+### Viewing History and Recommendations (AP)
+- Slight delay in updating watch history is fine
+- Recommendations can lag by seconds
+- System prioritizes availability and scale
+
+### Billing and Subscription Status (CP)
+- Missed charges or double charges are unacceptable
+- Strong consistency is required
+- Some downtime is tolerated
+
+---
+
+## Why Strong Consistency Is Expensive
+
+At very high traffic:
+- Strong consistency requires coordination
+- Coordination adds latency
+- Latency reduces throughput
+
+Example:
+- Adding 10 ms latency at 200k RPS significantly reduces system capacity
+- You pay for consistency with hardware and availability
+
+---
+
+## Failure Scenarios Made Simple
+
+### Case 1: Consistency-Oriented Data
+- Network partition occurs
+- System cannot confirm correctness
+- Writes are rejected
+- System stays correct but partially unavailable
+
+### Case 2: Availability-Oriented Data
+- Network partition occurs
+- System keeps serving data from each zone
+- Data may be temporarily inconsistent
+- System stays available and recovers later
+
+---
+
+## Core Takeaways
+
+✓ You never make one CAP choice for the whole system  
+✓ Important data (money, inventory) prefers consistency  
+✓ User experience data prefers availability  
+✓ Strong consistency costs latency and throughput  
+✓ Modern systems allow consistency tuning per operation  
+
+---
+
+## Final Way to Think About CAP
+
+> CAP is not a technical decision.  
+It is a **business decision expressed in code**.
+
+Correct systems accept downtime to protect money  
+Fast systems accept temporary inconsistency to protect users
+
+---
 
 # Consistency Models in Distributed Systems
 
