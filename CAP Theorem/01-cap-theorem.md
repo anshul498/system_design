@@ -41,8 +41,6 @@ If you are building a banking app, you choose CP because showing an incorrect ba
 CP systems prioritize **consistency over availability** during partitions.  
 If the system cannot guarantee correct data, it prefers to **reject requests** rather than return stale or conflicting results.
 
----
-
 ## How CP Systems Work Internally
 
 Most CP systems rely on:
@@ -69,7 +67,6 @@ This guarantees that committed data cannot be lost during leader changes.
 Group A: 3 nodes (majority)
 Group B: 2 nodes (minority)
 
-
 ### Behavior
 
 - **Group A**
@@ -86,8 +83,6 @@ If both sides accepted writes, the system would create **diverging histories**, 
 
 👉 CP systems intentionally **sacrifice availability** on the minority side to prevent data corruption.
 
----
-
 ## Latency Cost of CP Systems
 
 Consensus requires multiple network round trips.
@@ -103,8 +98,6 @@ Consensus requires multiple network round trips.
 
 Strong consistency is achieved by paying this latency cost.
 
----
-
 ## CP System Example
 
 ### MongoDB Replica Set (CP)
@@ -114,8 +107,6 @@ Strong consistency is achieved by paying this latency cost.
 - 2 nodes down → writes fail
 - Data remains strongly consistent at all times
 
----
-
 ## AP Systems — Choosing Availability
 
 ### What AP Means
@@ -123,8 +114,6 @@ Strong consistency is achieved by paying this latency cost.
 AP systems prioritize **availability and low latency**, even if replicas temporarily disagree.
 
 They ensure the system continues to respond during failures.
-
----
 
 ## How AP Systems Work Internally
 
@@ -147,8 +136,6 @@ R = 1
 - Write succeeds after **one node** acknowledges
 - Read returns from **first responding replica**
 
----
-
 ## AP Systems During a Network Partition
 
 ### Partition Scenario
@@ -166,8 +153,6 @@ Zone 3: isolated
 
 ⚠️ **Trade-off:**  
 Replicas may temporarily hold different versions of the same data.
-
----
 
 ## How AP Systems Resolve Inconsistency
 
@@ -187,8 +172,6 @@ Once the partition heals, replicas reconcile using:
 
 Availability is preserved; consistency is eventual.
 
----
-
 ## Latency Benefits of AP Systems
 
 Because no quorum is required on the critical path:
@@ -196,8 +179,6 @@ Because no quorum is required on the critical path:
 - Writes: **1–2ms**
 - Reads: **sub-10ms**
 - Scales extremely well for high traffic workloads
-
----
 
 ## AP System Example
 
@@ -207,8 +188,6 @@ Because no quorum is required on the critical path:
 - Reads may be stale
 - Conflicts resolved asynchronously
 - Ideal for carts, feeds, logs, metrics
-
----
 
 ## Common CAP Misconception
 
@@ -224,8 +203,6 @@ When the network is healthy:
 - Strong consistency
 - ~99.999% availability
 - Adds ~5–10ms latency for consensus
-
----
 
 ## Visual Summary
 
@@ -244,12 +221,7 @@ Result:
 ✖ Reduced availability
 
 
----
-
 ### AP System (3 Replicas)
-
-
-
 Partition:
 Zone 1 ✓
 Zone 2 ✓
@@ -262,9 +234,6 @@ Result:
 ✔ High availability
 ✖ Temporary inconsistency
 
-
----
-
 ## Key Takeaways
 
 - CP systems:
@@ -276,8 +245,6 @@ Result:
   - Continue serving traffic during failures
   - Resolve conflicts asynchronously
 - CAP trade-offs are about **failure behavior**, not normal operation
-
----
 
 ## When to Use What
 
@@ -304,8 +271,6 @@ But interviewers often prove depth by asking:
 
 This is where **PACELC** comes in.
 
----
-
 ## PACELC Explained
 
 PACELC extends CAP by stating:
@@ -314,8 +279,6 @@ PACELC extends CAP by stating:
 > Else (E): when there is no partition, the system must choose between Latency (L) and Consistency (C).**
 
 **PACELC = P A/C + E L/C**
-
----
 
 ## Breaking It Down
 
@@ -333,8 +296,6 @@ Even without failures, distributed systems face a choice:
 - **Strong consistency (C)** → more coordination, higher latency
 
 You cannot maximize both at the same time.
-
----
 
 ## System Categories Under PACELC
 
@@ -355,8 +316,6 @@ You cannot maximize both at the same time.
 - Fast responses
 - Stale or conflicting reads possible
 
----
-
 ### 2. PA/EC — Availability + Consistency (Rare)
 
 - Available during partitions
@@ -364,8 +323,6 @@ You cannot maximize both at the same time.
 - Usually theoretical or workload-specific
 
 📌 Few real-world systems fully live here
-
----
 
 ### 3. PC/EC — Consistency + Consistency
 **(Strongly consistent systems)**
@@ -384,8 +341,6 @@ You cannot maximize both at the same time.
 - Always correct
 - Latency cost even when network is healthy
 
----
-
 ### 4. PC/EL — Consistency during partitions, Low latency otherwise
 **(Hybrid / Tunable systems)**
 
@@ -397,8 +352,6 @@ You cannot maximize both at the same time.
 - MongoDB (depending on write concern)
 - Cosmos DB (tunable consistency)
 - YugabyteDB
-
----
 
 ## Latency vs Consistency (Normal Operation)
 
@@ -421,8 +374,6 @@ Strong consistency requires:
 
 Even without failures, **consistency has a real cost**.
 
----
-
 ## PACELC with Real Systems
 
 ### Google Spanner — PC/EC
@@ -437,8 +388,6 @@ Used for:
 - Metadata
 - Global transactions
 
----
-
 ### Cassandra — PA/EL
 
 - Partition: accepts writes everywhere
@@ -452,8 +401,6 @@ Used for:
 - Carts
 - Logging
 
----
-
 ### MongoDB — PC/EL (Configurable)
 
 - Partition: majority required for writes
@@ -464,9 +411,7 @@ Good balance for:
 - OLTP workloads
 - Moderate scale systems
 
----
-
-## Interview Traps (Very Important)
+## Interview Traps
 
 ### Trap 1:
 ❌ “Our system is CP, so latency is high only during failures”
@@ -474,23 +419,17 @@ Good balance for:
 ✅ Correct:
 > “CP systems pay a latency cost even when healthy because consensus is always required.”
 
----
-
 ### Trap 2:
 ❌ “AP systems are inconsistent”
 
 ✅ Correct:
 > “AP systems are eventually consistent and can be strongly consistent for specific operations using quorum tuning.”
 
----
-
 ### Trap 3:
 ❌ “CAP means you must choose only two”
 
 ✅ Correct:
 > “CAP describes behavior during partitions; PACELC explains trade-offs during normal operation.”
-
----
 
 ## Mental Model (Easy to Remember)
 
@@ -500,8 +439,6 @@ Good balance for:
 Failures are rare.  
 Latency is paid on **every request**.
 
----
-
 ## Key Takeaways
 
 - CAP explains **failure behavior**
@@ -509,8 +446,6 @@ Latency is paid on **every request**.
 - Strong consistency always costs latency
 - Low latency always relaxes coordination
 - Real systems choose deliberately based on business needs
-
----
 
 ## When to Choose What
 
