@@ -1359,3 +1359,193 @@ After sync → both become x = 2
 
 ---
 
+# Why Caches Are Usually AP (and When They Aren’t)
+
+## 1. Why Caches Exist in the First Place
+
+A cache exists to solve **two problems**:
+
+1. **Latency**  
+   Databases might take 10–50 ms. Caches respond in 1–2 ms.
+
+2. **Load protection**  
+   Without a cache, every request hits the database and melts it during traffic spikes.
+
+Because caches sit on the **critical request path**, availability and speed matter more than perfection.
+
+That alone pushes caches toward **AP**.
+
+## 2. What “Cache Correctness” Really Means
+
+When people say “the cache is wrong,” they usually mean one of these:
+
+- Data is **stale** (old value)
+- Data is **missing** (cache miss)
+- Data is **inconsistent across nodes**
+
+Now ask the key question:
+
+> *What happens if the cache is wrong for a short time?*
+
+For most systems:
+- Page still loads ✔
+- User still clicks ✔
+- Revenue continues ✔
+
+This makes caches ideal candidates for **AP behavior**.
+
+## 3. Why CP Is a Bad Fit for Caches
+
+Imagine making a cache **CP**.
+
+### CP Cache Requirements
+- Leader election
+- Quorum writes
+- Synchronous replication
+- Requests fail during partitions
+
+### Result
+- Cache latency jumps from 2 ms → 20–40 ms
+- Cache sometimes returns errors
+- Application retries or falls back to DB
+- DB load spikes
+- Cache becomes a liability instead of an accelerator
+
+In other words:
+> **A CP cache defeats the purpose of caching.**
+
+## 4. Real Example: Product Price Cache
+
+### Scenario
+- Product price stored in DB (CP)
+- Redis cache in front
+
+### AP Cache Behavior (Normal)
+- Cache refresh lags by 1–2 seconds
+- User might see old price briefly
+- Checkout re-validates price against DB
+
+Outcome:  
+✔ Fast UI  
+✔ Correct billing  
+
+### CP Cache Behavior (Hypothetical)
+- Cache waits for quorum
+- Partition causes cache errors
+- Page fails to load prices
+
+Outcome:  
+❌ Broken UX  
+❌ No added correctness  
+
+## 5. Why Cache Staleness Is Usually Acceptable
+
+Caches almost always protect **derived or duplicated data**:
+
+- Product details
+- User profile
+- Feed entries
+- Search results
+- Feature flags (with safeguards)
+
+The **source of truth** remains a CP system:
+- SQL DB
+- Strongly consistent KV store
+- Ledger system
+
+So correctness is enforced **downstream**, not in the cache.
+
+## 6. Cache Failure Modes Favor AP
+
+Let’s compare failure behavior.
+
+### AP Cache During Partition
+- Each node serves local data
+- Some users see slightly different values
+- System stays fast and available
+
+### CP Cache During Partition
+- Cache refuses reads/writes
+- App either errors or overloads DB
+- Cascading failure risk increases
+
+This is why large-scale outages often start with:
+> “The cache became unavailable, DB got hammered, everything collapsed.”
+
+## 7. Cache-aside Pattern Reinforces AP
+
+Most systems use **cache-aside**:
+
+1. App checks cache
+2. If miss → read DB
+3. Store result in cache
+4. Serve response
+
+Key insight:
+- Cache miss is **not fatal**
+- DB remains authoritative
+
+This pattern **assumes AP behavior**.
+
+## 8. When Caches Need CP-Like Guarantees
+
+There *are* exceptions.
+
+### Examples
+- **Distributed locks**
+- **Rate limiting counters**
+- **Idempotency keys**
+- **Inventory reservation tokens**
+
+These are not really “caches” — they are **coordination mechanisms**.
+
+They often:
+- Use Redis with Lua scripts
+- Use Redlock (carefully)
+- Or use dedicated CP systems (Zookeeper, etcd)
+
+Rule of thumb:
+> If correctness matters, don’t call it a cache.
+
+## 9. Why Multi-Region Caches Are Always AP
+
+Cross-region RTT: 50–150 ms  
+Cache target latency: 1–5 ms  
+
+You *cannot* wait for cross-region consensus and still call it a cache.
+
+So multi-region caches:
+- Replicate asynchronously
+- Accept divergence
+- Heal later via TTLs and refresh
+
+## 10. Mental Model to Remember
+
+**Databases enforce truth**  
+**Caches optimize experience**
+
+So their CAP choices differ:
+
+| Component | CAP Bias | Why |
+|---------|---------|-----|
+| Payments DB | CP | Errors > duplicates |
+| Inventory DB | CP | Overselling is fatal |
+| Cache | AP | Speed > freshness |
+| Feed Cache | AP | Missing posts acceptable |
+| Rate limiter | CP-ish | Wrong count breaks system |
+
+## Key Takeaways
+
+- Caches are usually **AP by design**, not by accident.
+- Making a cache CP increases latency and reduces availability.
+- Cache staleness is acceptable because **DB re-checks correctness**.
+- If data cannot be wrong, it probably **should not live in a cache**.
+- Multi-region caches *must* be AP to remain useful.
+
+## One-Line Rule (Interview Gold)
+
+> **If your cache must be correct, you built the wrong cache.**
+
+---
+
+
