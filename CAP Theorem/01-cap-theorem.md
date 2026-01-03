@@ -643,6 +643,169 @@ Fast systems accept temporary inconsistency to protect users
 
 ---
 
+# CAP: Failure Scenarios and Real-World Pitfalls
+
+Distributed systems don’t usually fail in clean, textbook ways. The hardest bugs come from *edge cases*—situations where the network is slow, clocks drift, or components behave almost correctly. This section rewrites common CAP failure modes with simpler language and fresh examples so the ideas stick.
+
+## 1. Split Brain: When Consistency Breaks Down
+
+### What Is Split Brain?
+Split brain happens when a network partition divides a cluster and **both sides believe they are allowed to accept writes**.
+
+Imagine a **3-node database cluster**:
+- Nodes: A, B, C
+- Node B is the leader
+
+Now a network issue occurs:
+- Node A is isolated
+- Nodes B and C can still talk to each other
+
+If Node A incorrectly assumes it’s the leader *and* B continues acting as leader, **both sides accept writes**. The system now has **two versions of truth**.
+
+### Why This Is Dangerous
+- Users writing to Node A see one state
+- Users writing to Nodes B/C see another
+- When the partition heals, there’s no automatic way to reconcile conflicting histories
+
+### How Proper CP Systems Prevent This
+Correct CP systems use **leader terms (epochs)**:
+- Every leader election increments a term number
+- Writes are only accepted by the leader with the *highest term*
+- Nodes reject requests from leaders with old terms
+
+If a system skips this validation (due to a bug or misconfiguration), split brain can occur. Older MongoDB versions experienced this under rare network conditions and later fixed it by tightening election rules.
+
+## 2. Slow Networks That Look Like Partitions
+
+### CAP Assumes Binary Networks — Reality Isn’t
+CAP theory assumes:
+- Network works ✔
+- Network is partitioned ✖
+
+In production, networks often behave *in between*.
+
+### Example: The “Fake Partition”
+- Normal latency: 1–5 ms
+- Sudden spike: 400–600 ms (due to congestion or GC pause)
+- Client timeout: 200 ms
+- Quorum timeout: 300 ms
+
+Even though nodes are technically connected, the system **acts as if the network is broken**.
+
+### Impact on CP vs AP
+- **CP systems**:
+  - Time out
+  - Reject writes
+  - Trigger leader re-elections
+- **AP systems**:
+  - Continue serving requests
+  - Replication lag increases
+
+These “soft partitions” are common—large clusters see RTT spikes daily. If a CP system treats every spike as a failure, availability suffers badly.
+
+### Practical Fixes
+- Adaptive timeouts (based on recent p99 latency)
+- Detect partial connectivity (2 out of 3 nodes reachable)
+- Avoid immediate failover on short spikes
+
+## 3. Eventual Consistency and Lost Updates
+
+### The Hidden Risk of “Last Write Wins”
+Many AP systems resolve conflicts by picking the write with the latest timestamp.
+
+Sounds reasonable—until clocks disagree.
+
+### Shopping Cart Example
+- User updates cart in Region A
+  - Timestamp: 10:00:01 (correct clock)
+- User updates cart in Region B
+  - Actual time: 10:00:02
+  - Local clock is 200 ms behind → records 09:59:59.8
+
+When replicas sync:
+- System keeps Region A’s write
+- Region B’s update is silently dropped
+
+User loses an item — no error, no alert.
+
+At scale, even a **0.01% loss rate** becomes real user pain.
+
+### Better Solution: Version Vectors
+Instead of overwriting:
+- Each write tracks which replicas have seen which versions
+- Conflicts are *detected*, not hidden
+- Application logic merges changes (e.g., union of cart items)
+
+Trade-off: more complexity, but far less data loss.
+
+## 4. Important Reminder About CAP
+
+CAP only applies **during network partitions**.
+
+Many systems people call “CA” (consistent + available) are actually:
+- Single-node databases
+- Systems that simply go down entirely on network issues
+
+Once you distribute state across nodes, you must choose **CP or AP** during partitions.
+
+## 5. Beyond CAP: The PACELC Model
+
+CAP doesn’t talk about what happens *when there is no partition*.
+
+**PACELC adds this missing piece**:
+- **P**: If there’s a Partition → choose **A or C**
+- **Else** (normal operation) → choose **Latency or Consistency**
+
+### Examples
+- **Google Spanner (PC / EC)**  
+  - Chooses consistency during partitions  
+  - Chooses consistency even normally  
+  - Pays 5–10 ms extra latency
+
+- **Cassandra (PA / EL)**  
+  - Chooses availability during partitions  
+  - Chooses low latency normally  
+  - Accepts eventual consistency
+
+This explains why two systems can both be “CP or AP” yet feel very different in practice.
+
+## 6. Split Brain Timeline (Simplified)
+
+1. Cluster: A, B, C  
+   Leader: B (term 5)
+
+2. Network splits:
+   - Side 1: A (alone)
+   - Side 2: B, C
+
+3. Buggy behavior:
+   - A elects itself (term 6)
+   - B continues as leader (term 5)
+   - Both accept writes ❌
+
+4. Correct behavior:
+   - Term 6 > Term 5
+   - Writes from B are rejected
+   - A becomes the only valid leader ✔
+
+## Key Takeaways
+
+- **Split brain** happens when both sides of a partition accept writes. Proper CP systems prevent this using leader terms.
+- **Slow networks** often look like partitions, triggering false failures. Adaptive timeouts are essential.
+- **AP systems with last-write-wins can silently lose data** due to clock skew. Version vectors expose conflicts.
+- **CAP only matters during partitions**—outside partitions, latency vs consistency still matters.
+- **PACELC explains real systems better than CAP alone**.
+
+## Real-World Scenarios
+
+1. **Clock Skew Bug**  
+   Two regions update the same profile. The newer update loses because its clock is behind. User sees outdated data.
+
+2. **GC Pause Incident**  
+   Leader pauses for 3 seconds due to garbage collection. Followers time out, elect a new leader. When the old leader wakes up, term checks prevent corruption.
+
+---
+
 # Consistency Models in Distributed Systems
 
 ## Why Consistency Models Matter
