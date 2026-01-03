@@ -551,8 +551,6 @@ Understanding CAP at this level shifts the question from
 to  
 **“Which data can tolerate inconsistency, and which cannot?”**
 
----
-
 ## Think in Terms of Data Importance, Not Theory
 
 Large systems do not think in terms of “CP system” or “AP system”.
@@ -568,8 +566,6 @@ Different answers lead to different designs.
 ## Example: Ride-Sharing Platform (Uber / Lyft Style)
 
 A ride-sharing app has many kinds of data, and they do **not** all need the same guarantees.
-
----
 
 ### Trip Creation and Payments (Consistency First → CP)
 
@@ -597,8 +593,6 @@ What happens during a network partition:
 - Users may see errors instead of rides
 - This is acceptable because **wrong money movement is worse than downtime**
 
----
-
 ### Driver Location and ETA Updates (Availability First → AP)
 
 This includes:
@@ -623,8 +617,6 @@ Example behavior:
 
 Here, availability wins over strict correctness.
 
----
-
 ### User Sessions and App State (Tunable Consistency)
 
 Session data sits in the middle.
@@ -642,8 +634,6 @@ Sensitive flows (like confirming a payment):
 This allows the system to:
 > Be fast most of the time, and correct when it matters
 
----
-
 ## Modern Systems Allow Per-Operation Choices
 
 Many modern databases allow tuning consistency per request:
@@ -656,8 +646,6 @@ Examples:
 This means:
 - You don’t label a database as CP or AP
 - You **choose per operation**
-
----
 
 ## Real-World Scale Example: Video Streaming Platform
 
@@ -677,8 +665,6 @@ Different data types behave differently:
 - Strong consistency is required
 - Some downtime is tolerated
 
----
-
 ## Why Strong Consistency Is Expensive
 
 At very high traffic:
@@ -689,8 +675,6 @@ At very high traffic:
 Example:
 - Adding 10 ms latency at 200k RPS significantly reduces system capacity
 - You pay for consistency with hardware and availability
-
----
 
 ## Failure Scenarios Made Simple
 
@@ -706,8 +690,6 @@ Example:
 - Data may be temporarily inconsistent
 - System stays available and recovers later
 
----
-
 ## Core Takeaways
 
 ✓ You never make one CAP choice for the whole system  
@@ -715,8 +697,6 @@ Example:
 ✓ User experience data prefers availability  
 ✓ Strong consistency costs latency and throughput  
 ✓ Modern systems allow consistency tuning per operation  
-
----
 
 ## Final Way to Think About CAP
 
