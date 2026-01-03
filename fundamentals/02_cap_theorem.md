@@ -1548,3 +1548,223 @@ So their CAP choices differ:
 
 ---
 
+# Quorum Replication (N, R, W) — How Distributed Reads and Writes Actually Work
+
+## Why Quorum Replication Matters
+
+Almost every real distributed database relies on **quorum replication** to balance:
+
+- Consistency
+- Availability
+- Latency
+
+If you understand **N, R, W**, you can reason about:
+- Failure tolerance
+- Stale reads
+- Write durability
+- CAP trade-offs mathematically
+
+Interviewers love this topic.
+
+## The Core Parameters
+
+### N — Replication Factor
+Total number of replicas that store a piece of data.
+
+Example:
+N = 3
+
+
+The data is stored on 3 different nodes.
+
+### W — Write Quorum
+Number of replicas that must acknowledge a write before it is considered successful.
+
+Example:
+W=2
+
+
+The data is stored on 3 different nodes.
+
+### W — Write Quorum
+Number of replicas that must acknowledge a write before it is considered successful.
+
+Example:
+R=2
+
+
+The system reads from 2 replicas and returns the newest value.
+
+## The Golden Rule of Quorums
+
+### Strong Consistency Condition
+
+R+W>N
+
+
+If this condition holds, **at least one replica overlaps** between reads and writes.
+
+That overlapping replica guarantees the latest value is observed.
+
+## Example: Strong Consistency
+
+N = 3
+W = 2
+R = 2
+
+
+- Writes go to 2 replicas
+- Reads consult 2 replicas
+- Overlap is guaranteed
+
+✅ Strong consistency  
+❌ Higher latency
+
+## Example: Maximum Availability
+
+N = 3
+W = 1
+R = 1
+
+
+- Writes succeed with 1 replica
+- Reads succeed from 1 replica
+
+✅ Low latency  
+✅ High availability  
+❌ Stale reads possible
+
+## Quorum Behavior During Failures
+
+### How Many Failures Can We Tolerate?
+
+To accept writes:
+Available nodes ≥ W
+
+To accept reads:
+Available nodes ≥ R
+
+### Failure Scenario Example
+
+N = 3
+W = 2
+R = 1
+
+
+If 1 node fails:
+- Writes still succeed (2 nodes available)
+- Reads succeed
+
+If 2 nodes fail:
+- Writes fail
+- Reads still succeed
+
+This configuration prefers **read availability**.
+
+## Latency vs Consistency Trade-off
+
+| Configuration | Write Latency | Read Latency | Consistency |
+|-------------|---------------|--------------|-------------|
+| W=1, R=1 | Very Low | Very Low | Eventual |
+| W=2, R=1 | Medium | Low | Read stale |
+| W=1, R=2 | Low | Medium | Read repair |
+| W=2, R=2 | High | High | Strong |
+
+## Read Repair (Why R Can Be Smaller)
+
+When R < W, systems often perform **read repair**:
+
+1. Read from multiple replicas
+2. Detect stale versions
+3. Update out-of-date replicas asynchronously
+
+This improves convergence without blocking reads.
+
+## Hinted Handoff
+
+When a replica is unavailable during a write:
+- A nearby node temporarily stores the write
+- The hint is forwarded when the replica recovers
+
+This increases availability without sacrificing durability.
+
+## Anti-Entropy Repair
+
+Background process that:
+- Compares replicas
+- Fixes divergence
+- Ensures eventual convergence
+
+Usually implemented using:
+- Merkle trees
+- Checksums
+
+## Versioning & Conflict Resolution
+
+Quorum systems require **version tracking**:
+
+- Timestamps (Last Write Wins)
+- Version vectors
+- Hybrid logical clocks
+
+These help detect and resolve conflicts after partitions.
+
+## Real System Examples
+
+### Cassandra
+
+- Default: `N=3, W=1, R=1`
+- Tunable per query
+- Designed for AP workloads
+
+### DynamoDB
+
+- Leaderless replication
+- Tunable consistency
+- Strong consistency available by increasing R
+
+### MongoDB
+
+- Uses majority quorum
+- Primary-based writes
+- Strong consistency by default
+
+## Common Interview Traps
+
+### Trap 1
+❌ “R + W > N guarantees linearizability”
+
+✅ Correct:
+> “It guarantees strong consistency under quorum assumptions, not strict linearizability.”
+
+
+### Trap 2
+❌ “W=1 is unsafe”
+
+✅ Correct:
+> “W=1 is safe for durability if N > 1, but not for immediate consistency.”
+
+### Trap 3
+❌ “More replicas always means more safety”
+
+✅ Correct:
+> “Higher N increases fault tolerance but also increases coordination and repair cost.”
+
+## Mental Model
+
+- **N** → durability & fault tolerance
+- **W** → write safety
+- **R** → read freshness
+- **R + W > N** → strong consistency
+- Smaller R/W → faster, more available
+
+## Key Takeaways
+
+- Quorums let you tune consistency vs availability
+- Strong consistency requires overlapping reads and writes
+- Most systems choose different R/W for different workloads
+- Understanding quorum math is critical for system design
+
+---
+
+
