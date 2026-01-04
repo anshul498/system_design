@@ -9,8 +9,6 @@ The idea is straightforward:
 
 The cache is helpful, but it is **never the source of truth**.
 
----
-
 ## 1. Big Picture: Who Is in Control?
 
 In cache-aside:
@@ -22,8 +20,6 @@ The cache does *not* automatically stay in sync with the database.
 Instead, the application explicitly controls when data enters or leaves the cache.
 
 This design keeps things predictable and debuggable.
-
----
 
 ## 2. How Reads Work (Step by Step)
 
@@ -46,8 +42,6 @@ So reads are:
 - Slow only when the cache misses
 
 This is why cache-aside works best for **read-heavy systems**.
-
----
 
 ## 3. Why TTL Exists (And Why It’s a Trade-Off)
 
@@ -73,8 +67,6 @@ Instead of all keys expiring at the same time:
 - Prevents many keys expiring together
 - Avoids sudden database spikes (“thundering herd”)
 
----
-
 ## 4. How Writes Work (The Most Important Rule)
 
 When data changes, follow this order **every time**:
@@ -85,13 +77,9 @@ When data changes, follow this order **every time**:
 Do **not** update the cache directly.
 
 Why?
-
 Because deleting forces the **next reader** to fetch fresh data from the database.
 
----
-
 ## 5. Why You Delete Instead of Updating Cache
-
 Updating cache on write sounds tempting — but it’s dangerous.
 
 ### Example Race Condition
@@ -111,8 +99,6 @@ Deleting avoids this entire class of bugs.
 
 > **Delete-on-write is safer than update-on-write.**
 
----
-
 ## 6. Why Cache-Aside Scales So Well
 
 Cache-aside allows:
@@ -121,8 +107,6 @@ Cache-aside allows:
 - Clear ownership of correctness
 
 That’s why companies like **Meta and Netflix** use this pattern at massive scale.
-
----
 
 ## 7. Real-World Example: Social Media Profiles
 
@@ -141,8 +125,6 @@ Users might briefly see old data, but the system:
 - Avoids correctness bugs
 - Avoids complex distributed transactions
 
----
-
 ## 8. When Cache-Aside Is a Great Fit
 
 Cache-aside works best when:
@@ -156,8 +138,6 @@ It’s especially effective when:
 - Different entities need different TTLs
 - You want simple failure behavior
 
----
-
 ## 9. Mental Model to Remember
 
 Think of cache-aside like a notebook beside a textbook:
@@ -167,8 +147,6 @@ Think of cache-aside like a notebook beside a textbook:
 - If notes are wrong, you throw them away and reread the textbook
 
 You never rewrite the textbook based on the notebook.
-
----
 
 ## 10. Read & Write Flow Summary
 
@@ -182,8 +160,6 @@ You never rewrite the textbook based on the notebook.
 1. Write database
 2. Delete cache entry
 
----
-
 ## Key Takeaways
 
 - Cache-aside puts the application in full control
@@ -193,11 +169,11 @@ You never rewrite the textbook based on the notebook.
 - TTL balances freshness vs database load
 - Ideal for read-heavy systems with eventual consistency
 
----
-
 ## One-Line Interview Answer
 
 > **Cache-aside keeps the database as the source of truth, uses cache only to speed up reads, and relies on delete-on-write plus TTLs to manage staleness safely.**
+
+---
 
 ## Read-Through Cache — Let the Cache Do the Work
 
@@ -209,8 +185,6 @@ The application talks only to the cache.
 The cache talks to the database when needed.
 
 This makes the cache a **smart middle layer**, not just a key–value store.
-
----
 
 ## 1. The Core Idea
 
@@ -224,8 +198,6 @@ From the application’s point of view:
 - There is **no database fallback code**
 
 The cache hides all of that complexity.
-
----
 
 ## 2. Why This Feels Simpler for Application Teams
 
@@ -248,8 +220,6 @@ Read-through changes this:
 
 This is especially helpful when many teams consume the same data.
 
----
-
 ## 3. A Simple Read Flow
 
 From the application’s perspective:
@@ -266,8 +236,6 @@ Internally, the cache does:
 - Return value
 
 The app doesn’t care how the data arrived.
-
----
 
 ## 4. The Big Win: Request Coalescing
 
@@ -292,8 +260,6 @@ So:
 
 This is how systems survive traffic spikes.
 
----
-
 ## 5. Why This Matters in Real Life
 
 Imagine a homepage banner read by:
@@ -306,8 +272,6 @@ When cache expires:
 - Read-through → cache fetches once, everyone waits briefly
 
 That short wait (50–200 ms) is far cheaper than a database meltdown.
-
----
 
 ## 6. Keeping Cache Always Warm: Refresh Ahead
 
@@ -327,8 +291,6 @@ This is how:
 - CDNs stay fast
 - Hot keys stay hot forever
 
----
-
 ## 7. Why CDNs Love Read-Through
 
 CDNs are classic read-through systems:
@@ -341,8 +303,6 @@ CDNs are classic read-through systems:
 With refresh-ahead:
 - Popular content never “misses”
 - Even if origin is slow, users don’t feel it
-
----
 
 ## 8. The Trade-Off: Smarter Cache, Heavier Responsibility
 
@@ -364,8 +324,6 @@ You also need:
 - Backpressure
 - Fallback behavior when DB is slow or down
 
----
-
 ## 9. When Read-Through Is a Good Fit
 
 Read-through works best when:
@@ -379,8 +337,6 @@ It’s less common in:
 - Systems where teams want isolation
 - Simple applications with few consumers
 
----
-
 ## 10. Mental Model That Helps
 
 Think of read-through like a **smart receptionist**:
@@ -389,8 +345,6 @@ Think of read-through like a **smart receptionist**:
 - If they know the answer, they reply instantly
 - If not, they go find it and remember it for next time
 - You never need to know where the answer came from
-
----
 
 ## Key Takeaways
 
@@ -401,12 +355,11 @@ Think of read-through like a **smart receptionist**:
 - Cache becomes more complex and more critical
 - Best suited for shared platforms and CDN-style systems
 
----
-
 ## One-Line Interview Answer
 
 > **Read-through caching moves miss handling into the cache itself, centralizing logic, preventing thundering herds, and keeping latency predictable at scale.**
 
+---
 ## Write-Back Cache (Write-Behind) — Speed First, Safety Second
 
 Write-back caching is all about **making writes feel instant** by delaying durability.
@@ -417,8 +370,6 @@ The key idea is simple:
 > The cache writes to the database later, in the background.**
 
 This delivers extremely fast write performance — but it comes with real risk.
-
----
 
 ## 1. What Changes Compared to Other Patterns
 
@@ -432,8 +383,6 @@ So from the user’s perspective:
 - Actual durability happens a bit later
 
 This is why write-back is also called **write-behind**.
-
----
 
 ## 2. Why Write-Back Feels So Fast
 
@@ -455,8 +404,6 @@ Write-back returns after the cache update, cutting perceived write time by **80�
 
 For user-facing features like counters or live dashboards, this difference is very noticeable.
 
----
-
 ## 3. Batching: The Hidden Superpower
 
 Write-back doesn’t just reduce latency — it **reduces work**.
@@ -471,8 +418,6 @@ With write-back:
 - DB sees **1 update instead of 10,000**
 
 This turns write-heavy workloads from “impossible” into “easy”.
-
----
 
 ## 4. The Big Risk: Data Can Be Lost
 
@@ -493,8 +438,6 @@ Examples:
 
 This is acceptable for some data — catastrophic for others.
 
----
-
 ## 5. Ordering Problems (Subtle but Dangerous)
 
 Another danger is **out-of-order updates**.
@@ -514,8 +457,6 @@ To prevent this:
 - Or apply changes using merge logic (e.g., increments)
 
 Write-back *forces* you to think about ordering.
-
----
 
 ## 6. Making Write-Back Safer in Production
 
@@ -539,8 +480,6 @@ They add safety nets:
 
 These measures reduce risk — but never remove it entirely.
 
----
-
 ## 7. Monitoring Is Mandatory
 
 If you use write-back, you must watch:
@@ -551,8 +490,6 @@ If you use write-back, you must watch:
 - Recovery replay time after restarts
 
 If these metrics drift, **data loss is coming**.
-
----
 
 ## 8. When Write-Back Makes Sense
 
@@ -576,8 +513,6 @@ Bad examples:
 Rule of thumb:
 > If a missing write costs money, don’t use write-back.
 
----
-
 ## 9. Simple Flow to Remember
 Application
 ↓
@@ -587,11 +522,8 @@ Durable buffer / WAL
 ↓
 Database
 
-
 Risk:
 - Cache crash before flush = lost data
-
----
 
 ## Key Takeaways
 
@@ -602,11 +534,11 @@ Risk:
 - Production systems add WALs, replication, and backpressure
 - Suitable only for data that can tolerate loss
 
----
-
 ## One-Line Interview Answer
 
 > **Write-back caching prioritizes write speed by acknowledging writes in memory and persisting later, making it ideal for high-volume, loss-tolerant data but dangerous for transactional workloads.**
+
+---
 
 ## Write-Through: Always Read What You Just Wrote
 
