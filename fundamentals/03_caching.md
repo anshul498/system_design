@@ -2349,7 +2349,406 @@ It’s about **how much value each byte of memory delivers**.
 Size- and cost-aware eviction ensures your cache spends its memory wisely.
 
 ---
+# Cache Eviction Failure Modes and Edge Cases
 
+Even the most carefully designed cache eviction policies can fail under certain conditions.  
+These failures are often **not bugs**, but predictable reactions to specific traffic patterns or poor configuration choices.
+
+Understanding these edge cases is critical for:
+- Reliability
+- Capacity planning
+- Preventing cascading outages
+
+## Scan Pollution: When One-Time Reads Destroy the Cache
+
+### What Happens
+A **sequential scan** (for example, analytics or batch processing) touches a large number of keys only once.
+
+Under **pure LRU**:
+- Each scanned key is inserted
+- Each insert evicts something useful
+- The real working set gets wiped out
+
+### Impact
+- Cache hit rate drops from ~80% to almost 0%
+- Backend traffic spikes suddenly
+- Latency increases and downstream systems suffer
+
+### Why This Is Dangerous
+The scan may last minutes or hours, meaning:
+- Sustained backend overload
+- Timeouts
+- Cascading failures
+
+### How to Mitigate Scan Pollution
+
+- **Admission filtering**
+  - TinyLFU rejects low-frequency scan keys
+- **Segmented recency (SLRU / 2Q)**
+  - Scans stay in probation
+  - Protected data survives
+- **Traffic separation**
+  - Route scans to a separate cache
+  - Or bypass cache entirely for known scan endpoints
+
+## Thundering Herd on Expiration
+
+### What Happens
+When many cached keys share the **same TTL**, they expire at the same moment.
+
+At expiration time:
+- All clients see a miss
+- All clients hit the backend simultaneously
+- The database gets overwhelmed
+
+### Timeline Example
+
+- `t = 0` → 10,000 keys cached with TTL = 300 seconds  
+- `t = 300` → All keys expire together  
+- Result → 10,000 concurrent backend requests
+
+This creates a sudden traffic spike that most systems cannot handle.
+
+### Mitigations for Expiration Stampedes
+
+- **TTL jitter**
+  - Example: `TTL = 300 + random(0, 30)`
+  - Spreads expiration across 30 seconds
+- **Soft TTLs**
+  - Serve slightly stale data
+  - Refresh asynchronously in the background
+- **Request coalescing**
+  - Multiple identical misses trigger only one backend request
+
+## Hot Key Eviction and Request Stampedes
+
+### What Happens
+A very popular item is evicted due to memory pressure.
+
+Immediately after:
+- Thousands of clients request it
+- All miss at once
+- Backend gets flooded
+
+### How to Reduce the Blast Radius
+
+- **Probabilistic early refresh**
+  - Refresh before eviction
+- **Refresh-ahead strategies**
+  - Refill hot items proactively
+- **Admission + protection**
+  - Prevent hot keys from being evicted easily
+
+## Slab Fragmentation in Fixed-Size Allocation Systems
+
+Systems like **Memcache** divide memory into fixed-size slabs.
+
+### Failure Scenario
+
+- 128-byte slab: 95% full, frequent evictions
+- 256-byte slab: 30% used, mostly empty
+
+Memory exists—but in the wrong place.
+
+### Consequences
+- Elevated eviction rates
+- Increased tail latency
+- Poor cache utilization
+
+### Mitigations
+
+- **Slab rebalancing daemons**
+  - Move memory between slab classes
+- **Monitoring**
+  - Track per-slab utilization and eviction rates
+- **Careful sizing**
+  - Avoid too many fine-grained slab classes
+
+## Count-Min Sketch (CMS) Edge Cases in Admission Policies
+
+### Hash Collisions
+
+CMS approximates frequency using hashing.
+If the sketch is too small:
+- Multiple keys map to the same counters
+- Cold keys appear hotter than they really are
+- Admission decisions become noisy
+
+### Safe Configuration
+
+- Width ≈ 10,000
+- Depth ≈ 4
+- Error typically under 1–2%
+
+Undersized sketches degrade rapidly.
+
+### Stale History Without Reset
+
+If CMS counters are never aged:
+- Old popular items dominate forever
+- Cache stops adapting to new patterns
+
+### Fix
+- Periodically reset or decay counters
+- Maintain a sliding window of history
+
+## LFU Without Decay: The “Stale Heavy” Problem
+
+### What Happens
+- An item is popular once
+- Its frequency stays high forever
+- It resists eviction even when unused
+
+### Result
+- Cache becomes rigid
+- New hot items struggle to enter
+
+### Solution
+- Periodic counter halving
+- Windowed frequency tracking (TinyLFU)
+
+## Multi-Tenant Cache Interference
+
+### The Problem
+In shared caches:
+- One tenant becomes extremely hot
+- Their traffic evicts other tenants’ working sets
+
+### Symptoms
+- Uneven hit rates
+- Complaints from low-volume tenants
+- Hard-to-debug performance issues
+
+### Mitigations
+
+- Per-tenant cache partitions
+- Dynamic memory reservations
+- Per-tenant admission filters
+- Fair-share eviction policies
+
+## Key Takeaways
+
+- Scan pollution can wipe out a cache in minutes under pure LRU
+- Synchronized TTLs cause coordinated miss storms
+- Fixed-size slabs can strand memory and increase evictions
+- CMS must be sized and aged correctly to remain effective
+- LFU requires decay to avoid stale dominance
+- Multi-tenant caches need fairness controls
+
+## Real-World Incidents
+
+### Batch Analytics vs Production Cache
+A Memcache cluster lost 50% hit rate nightly due to analytics scans.
+Solution:
+- Detect scan traffic
+- Route it to a separate cache tier
+- Or bypass caching entirely
+
+### E-Commerce TTL Stampede
+An online store cached 100,000 product entries with a 1-hour TTL.
+Every hour:
+- All entries expired
+- 100,000 backend queries fired in under a second
+- Database timeouts followed
+
+Fix:
+- Add `random(0, 300)` seconds of jitter
+- Spread expiration over 5 minutes
+- Peak load dropped from 100,000 QPS to ~333 QPS
+
+## Bottom Line
+
+Cache eviction failures are predictable, not mysterious.
+
+Most outages happen because:
+- Traffic patterns were ignored
+- Edge cases were not planned for
+
+Designing for these failure modes upfront is the difference between a fast cache and a fragile one.
+---
+
+# Approximate Cache Eviction: Making Caching Work at Massive Scale
+
+When caches grow large and traffic reaches millions of requests per second, **perfect eviction policies stop being practical**.  
+This section explains *why exact policies break down*, *how approximate eviction works*, and *why small inaccuracies are usually worth the performance gains*.
+
+## Why Exact LRU and LFU Don’t Scale
+
+### The Core Problem
+True **LRU (Least Recently Used)** and **LFU (Least Frequently Used)** need **global data structures** to work correctly:
+
+- LRU → a single ordered list of all keys
+- LFU → shared frequency counters or buckets
+
+Every cache read or write must update these structures.
+
+### What Goes Wrong at High Traffic
+At high request rates:
+- Every access requires locking shared structures
+- Threads wait on locks instead of doing useful work
+- CPU usage rises sharply
+- Tail latency (p95 / p99) explodes
+
+At millions of QPS, **lock contention becomes the main cost**, not the cache lookup itself.
+
+## The Key Idea: Approximate Eviction
+
+Instead of being perfectly accurate, **approximate eviction** aims to be:
+- *Fast*
+- *Predictable*
+- *Good enough*
+
+The idea is simple:
+> Accept a tiny loss in hit rate to gain massive improvements in throughput and latency.
+
+## Sampling-Based Eviction (Redis Approach)
+
+### How It Works
+Instead of tracking a full global order:
+1. When eviction is needed, pick a **small random sample** of keys (usually 5–10)
+2. Compare only those keys
+3. Evict the “worst” one (least recent or least frequent)
+
+No global list. No reordering on every access.
+
+### Why This Works
+Real-world traffic often follows **power-law (Zipfian) patterns**:
+- A small number of keys are very hot
+- Most keys are cold
+
+Sampling is usually enough to find a bad candidate.
+
+### Results
+- Hit rate is usually within **1–3% of true LRU/LFU**
+- Eviction cost becomes constant and predictable
+- CPU usage drops dramatically
+
+Redis uses this approach for both **LRU and LFU**.
+
+## Sharding: Breaking the Cache into Pieces
+
+### The Problem with a Single Cache Structure
+A single global cache still means:
+- Shared locks
+- Contention under load
+
+### The Solution: Shard by Key Hash
+Split the cache into many independent shards:
+- 64 or 128 shards are common
+- Each shard has:
+  - Its own metadata
+  - Its own locks
+  - Its own eviction policy
+
+Requests to different shards run **in parallel**.
+
+### Choosing the Right Number of Shards
+
+There is a tradeoff:
+- Too few shards → lock contention
+- Too many shards → metadata and memory overhead
+
+A good rule of thumb:
+- Monitor lock wait times
+- If p99 lock wait exceeds a few microseconds, increase shard count
+
+## Admission Control with TinyLFU and Count-Min Sketch
+
+### Why Admission Matters
+Eviction alone is not enough.
+You also want to **block bad entries from entering the cache** in the first place.
+
+### Count-Min Sketch (CMS)
+CMS is a probabilistic data structure that:
+- Estimates how often keys are accessed
+- Uses only a few MB of memory
+- Has small, bounded error (typically under 1–2%)
+
+TinyLFU uses CMS to decide:
+> “Is this key popular enough to deserve cache space?”
+
+### Avoiding Bottlenecks in CMS
+A single global sketch can still become a hot lock.
+
+Solution:
+- Use **striped sketches** (one per shard)
+- Periodically merge them
+- This spreads contention and keeps updates cheap
+
+## Decoupling Eviction from the Request Path
+
+### Meta Memcache Example
+Meta’s Memcache does not evict synchronously on requests.
+
+Instead:
+- Background crawler threads scan memory
+- Old or idle items are expired asynchronously
+- Request latency stays stable
+
+This keeps eviction **off the critical path**, which is crucial at scale.
+
+## Why Approximate Eviction Is the Right Tradeoff
+
+### Measuring the Trade
+When evaluating approximate policies:
+- Replay real production traffic
+- Compare hit rate vs exact algorithms
+- Measure backend load and CPU savings
+
+In practice:
+- A **1% drop in hit rate**
+- That **cuts eviction CPU by 50%**
+is often a very good deal.
+
+Especially if the backend can handle the small increase in misses.
+
+## What You Should Monitor in Production
+
+To ensure approximation is still working well:
+- Eviction CPU time
+- Lock wait percentiles
+- Cache hit rate over time
+- Miss penalty (cost of a miss on backend)
+
+If these drift, approximation error may be becoming significant.
+
+## Key Takeaways
+
+- Exact LRU/LFU require global ordering and do not scale under high concurrency
+- Sampling-based eviction avoids global locks and keeps eviction fast
+- Redis uses sampling to achieve near-LRU/LFU hit rates at massive throughput
+- Sharding the cache reduces lock contention and improves parallelism
+- Count-Min Sketch enables frequency-based admission with minimal memory
+- Background eviction keeps request latency predictable
+- Small accuracy losses are often worth large performance gains
+
+## Real-World Examples
+
+### Redis at Scale
+Using a 10-key sample:
+- Hit rate within ~2% of exact LRU
+- Over 90% reduction in eviction CPU
+- Sustains millions of ops/sec with sub-millisecond p99 latency
+
+### Cache Sharding in Production
+A service moved from:
+- Single global cache lock
+to
+- 128 hash-based shards
+
+Results:
+- p99 lock wait dropped from 50µs to 2µs
+- Throughput increased by 10×
+- Same hardware, dramatically better performance
+
+## Bottom Line
+
+Perfect eviction looks good on paper, but **approximate eviction wins in the real world**.
+
+At scale, the best cache is not the most accurate one —  
+it’s the one that stays fast, predictable, and stable under load.
+
+---
 
 
 
