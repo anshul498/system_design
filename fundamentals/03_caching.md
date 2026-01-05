@@ -1527,5 +1527,830 @@ If these aren’t written down, incidents turn into arguments.
 
 ---
 
+# Cache Eviction in Practice: Why LRU and LFU Alone Don’t Work
+
+## What Is a Cache Eviction Policy?
+A cache has limited space. When it fills up, the system must decide **which existing data to remove** to make room for new data.  
+This decision is made by the **eviction policy**, and it directly affects:
+- Cache hit rate
+- Backend load
+- Overall latency
+
+The main goal is to keep the **most valuable data** in memory.
+
+## What Makes Data “Valuable”?
+In real systems, value is not based on just one thing. A good eviction decision considers **multiple factors**:
+
+1. **Recency**  
+   How recently was the item accessed?  
+   (Based on the idea that recently used items may be used again soon.)
+
+2. **Frequency**  
+   How often is the item accessed over time?  
+   (Some data is consistently popular.)
+
+3. **Object Size**  
+   How much memory does this item consume?  
+   (Evicting a huge object may free more space than many small ones.)
+
+4. **Miss Penalty**  
+   How expensive is it to fetch this item again if it’s missing?  
+   (Database calls, network latency, CPU cost, etc.)
+
+Focusing on only one of these leads to poor results in production.
+
+## Why Pure LRU and Pure LFU Fail in Practice
+
+### Problems with Pure LRU (Least Recently Used)
+- Adapts quickly when traffic changes
+- **Fails badly during sequential scans**
+  - Example: reading a large table once
+  - Each new key pushes out useful cached data
+- Result: hit rate can drop close to zero
+
+### Problems with Pure LFU (Least Frequently Used)
+- Keeps long-term popular items
+- **Adapts very slowly**
+  - Old items that were once popular may stay forever
+- Without decay, stale data blocks new hot items
+
+👉 Real workloads mix bursts, scans, and long-term popularity. Simple policies can’t handle all of them.
+
+## How Production Caches Actually Work (Layered Design)
+
+Modern caching systems combine **three separate mechanisms**:
+
+### 1. Admission Policy — *Should we cache this at all?*
+- Prevents “one-hit wonders” from entering the cache
+- Example: TinyLFU filters out scan traffic
+
+### 2. Eviction Policy — *What should we remove when space is needed?*
+- Often LRU-like but segmented or hybrid
+- Balances fast adaptation with protection from cache pollution
+
+### 3. Expiration / TTL — *When does data become invalid?*
+- Ensures correctness, independent of memory pressure
+- Removes stale data even if the cache isn’t full
+
+This layered approach makes caches resilient to many workload patterns.
+
+## Real-World Constraints That Shape Design
+
+### Performance Constraints
+- Eviction decisions must be **O(1)** or amortized O(1)
+- At millions of requests per second, anything slower causes latency spikes
+
+### Memory Constraints
+- Metadata matters
+- Example:
+  - 10 million entries × 50 bytes metadata
+  - = **500 MB used just for bookkeeping**
+
+### Concurrency Constraints
+- Lock contention must be minimized
+- Techniques used:
+  - Sharding by key hash
+  - Lock-free or low-lock data structures
+
+### Workload Reality
+Caches must handle:
+- Bursty traffic
+- Power-law (Zipfian) access patterns
+- Large sequential scans
+
+This is why **approximate and hybrid algorithms** dominate in production.
+
+## Key Takeaways
+
+- A good eviction policy balances:
+  - Recency
+  - Frequency
+  - Object size
+  - Miss penalty
+- Production caches use **admission + eviction + TTL**, not a single policy
+- Pure LRU breaks under scans
+- Pure LFU adapts too slowly without decay
+- O(1) operations and low metadata overhead are mandatory at scale
+- Even small hit-rate improvements save massive backend resources
+
+## Why Small Improvements Matter (Concrete Impact)
+
+Example:
+- Traffic: 100,000 QPS
+- Miss penalty: 10 ms
+- Miss rate reduced from 20% → 16%
+
+Result:
+- 4,000 fewer backend calls per second
+- ~40 seconds of backend CPU saved **per second** across the fleet
+
+At scale, tiny percentages matter a lot.
+
+## Real-World Examples
+
+### Amazon DynamoDB Accelerator (DAX)
+- Uses **TTL + LRU eviction**
+- TTL ensures data correctness
+- LRU handles memory pressure
+- Microsecond reads at millions of requests per second
+- Small hit-rate gains eliminate tens of thousands of DB calls per second
+
+### Meta (Facebook) Memcache
+- Serves **billions of requests per day**
+- Tens of millions of operations per second
+- Uses:
+  - LRU-like eviction per slab (fixed-size buckets)
+  - LRU crawler to remove expired data
+  - Slab rebalancing to avoid memory fragmentation
+
+This design keeps latency low while operating at extreme scale.
+
+## Bottom Line
+Cache eviction is not about choosing LRU *or* LFU.  
+It’s about combining smart admission, efficient eviction, and correctness guarantees to survive real-world traffic without collapsing performance.
+
+---
+# Recency vs Frequency in Cache Eviction: LRU, LFU, and Segmented Approaches
+
+When a cache becomes full, it must decide **which item to remove**. Most eviction strategies are based on one key question:
+
+> *Which data is most likely to be used again in the future?*
+
+There are two classic ways to answer this:
+- **Recency**: “What was used most recently?”
+- **Frequency**: “What has been used the most over time?”
+
+Modern cache designs usually combine both.
+
+## Recency-Based Eviction: Least Recently Used (LRU)
+
+### How LRU Works
+LRU removes the item that has **not been accessed for the longest time**.  
+The assumption is simple: if something was used recently, it’s likely to be used again soon.
+
+### Strengths
+- Reacts **very quickly** to changing access patterns
+- A few recent accesses immediately protect an item
+- Works well when the “hot data” changes often
+
+### Weakness: Scan Pollution
+LRU performs poorly during **sequential scans**.
+
+Example:
+- A service scans a large table once
+- Each new key pushes out older cached data
+- The real working set gets completely evicted
+
+Result: cache hit rate can drop to almost zero.
+
+### Cost of Exact LRU
+- Requires a hashmap + doubly linked list
+- Metadata overhead: **~24–48 bytes per entry** on 64-bit systems
+- Can be expensive at millions of cache entries
+
+## Frequency-Based Eviction: Least Frequently Used (LFU)
+
+### How LFU Works
+LFU tracks **how often** each item is accessed and evicts the item with the lowest count.  
+The assumption: long-term popularity predicts future use.
+
+### Strengths
+- Excellent for **stable workloads**
+- Popular items stay cached even if there are short pauses
+- Resistant to one-time scans
+
+### Weakness: Slow Adaptation
+Without special handling:
+- Items that were popular long ago may stay forever
+- The cache adapts very slowly to new trends
+
+### Fix: Counter Decay
+To avoid stale data:
+- Access counters are periodically reduced (for example, halved)
+- Keeps history bounded
+- Prevents counter overflow in small (e.g., 8-bit) counters
+
+### Implementation Cost
+- Counters (often ~1 byte per entry)
+- Frequency buckets to group items by count
+- Slightly more complex than LRU
+
+## Combining Both: Segmented Designs (SLRU / 2Q)
+
+Pure LRU and pure LFU both fail in mixed workloads.  
+**Segmented designs** combine recency and frequency to get the best of both worlds.
+
+## Segmented LRU (SLRU / 2Q)
+
+### Core Idea
+Use **two LRU queues** instead of one:
+
+#### 1. Probation Segment
+- New items start here
+- Evictions happen here first
+- Filters out one-hit wonders and scans
+
+#### 2. Protected Segment
+- Items that were accessed at least twice
+- Holds the real working set
+- Shielded from scans
+
+### Typical Size Split
+- Probation: ~20% of cache
+- Protected: ~80% of cache
+
+### How Items Move
+- Cache miss → insert into probation
+- Hit in probation → promote to protected
+- Hit in protected → move to front
+- Eviction → remove from probation first
+
+### Why This Works
+Sequential scans pass through probation and get evicted quickly,  
+while frequently used data stays safe in the protected segment.
+
+## CLOCK: A Lightweight LRU Approximation
+
+CLOCK mimics LRU behavior with **lower overhead**.
+
+### How It Works
+- Uses a circular buffer
+- Each entry has a reference bit
+- A “clock hand” sweeps and evicts entries with cleared bits
+
+### Benefits
+- Less metadata than exact LRU
+- Better concurrency
+- O(1) operations
+
+### Tradeoff
+- Sweep rate must be tuned carefully
+- Too slow → behaves like FIFO
+- Too fast → wastes CPU
+
+## Modern Hybrid: W-TinyLFU
+
+Used in production systems like **Caffeine**, W-TinyLFU combines:
+- A tiny **window LRU** (1–2%) for sudden bursts
+- Segmented LRU (probation + protected) for steady data
+- **TinyLFU admission filtering** to block low-value entries
+
+Result:
+- **10–30% higher hit rates** than plain LRU
+- Same memory budget
+- Excellent performance under skewed workloads
+
+## Key Takeaways
+
+- **LRU**
+  - Fast adaptation
+  - Vulnerable to scans
+  - High metadata cost
+
+- **LFU**
+  - Protects long-term popular data
+  - Needs counter decay to avoid staleness
+  - More complex to implement
+
+- **Segmented LRU (SLRU / 2Q)**
+  - Combines recency and frequency
+  - Protects working set from scans
+  - Simple and very effective
+
+- **CLOCK**
+  - Approximate LRU with lower overhead
+  - Requires careful tuning
+
+- **W-TinyLFU**
+  - Best of all worlds
+  - Strong default for production caches
+
+## Choosing the Right Policy
+
+- **High churn, fast-changing traffic** → LRU or SLRU
+- **Stable hot sets** → LFU with decay
+- **Scan-heavy or mixed workloads** → Segmented designs + admission control
+- **High concurrency, low overhead needs** → CLOCK or approximate policies
+
+There is no single “best” eviction policy—only the one that best matches your workload.
+
+---
+
+# Admission Policies and W-TinyLFU: Keeping the Cache Clean
+
+Caches fail not because they are small, but because they store the **wrong data**.  
+Admission policies solve this by acting as a **gatekeeper**—they decide whether a new item should be cached at all.
+
+## Why Admission Policies Matter
+
+Without admission control, every cache miss is treated the same:
+- A new item is inserted
+- An existing item is evicted
+
+This causes **cache pollution**:
+- **One-hit wonders** (accessed once, never again)
+- **Sequential scans** (large key ranges read once)
+
+These items push out valuable data that would have been reused.
+
+### The Core Idea
+Before inserting a new item, ask:
+> *Is this item more valuable than what I would evict?*
+
+If the answer is **no**, the cache stays unchanged.
+
+## How Admission Policies Decide “Value”
+
+Good admission policies estimate **how hot an item is**, meaning:
+- How often it has been accessed recently
+
+Because tracking exact counts for millions of keys is expensive, systems use **approximate frequency tracking** over a sliding time window.
+
+Only items that appear hotter than the eviction candidate are allowed into the cache.
+
+## W-TinyLFU: A Practical Admission + Eviction Design
+
+W-TinyLFU (Window Tiny Least Frequently Used) is a widely used design that combines:
+- Approximate frequency tracking
+- Short-term burst handling
+- Scan-resistant eviction
+
+It is used in production systems because it delivers high hit rates with low overhead.
+
+## Component 1: Count-Min Sketch (CMS)
+
+Count-Min Sketch (CMS) is a **probabilistic data structure** designed to answer one question efficiently:
+
+> *How frequently has this key been accessed recently?*
+
+It does **not** try to be perfectly accurate. Instead, it trades a small, controlled amount of error for **huge gains in memory efficiency, speed, and scalability**—which is exactly what cache admission policies need.
+
+
+### What CMS Does
+A Count-Min Sketch tracks **approximate access frequencies** for all recently seen keys using a small, fixed amount of memory.
+
+
+### What Problem CMS Solves
+
+In a real system:
+- You may see **millions or tens of millions of distinct keys**
+- Tracking an exact counter per key would require:
+  - A hashmap
+  - Memory per key
+  - Locks or synchronization
+- This quickly becomes too slow and too large
+
+CMS avoids storing per-key state entirely.
+
+### How CMS Is Structured
+
+A CMS is a **2D array of counters**:
+
+- **Depth (d)** = number of hash functions
+- **Width (w)** = number of counters per hash function
+
+Visually:
+Hash 1 → [ c0 c1 c2 c3 ... c9999 ]
+Hash 2 → [ c0 c1 c2 c3 ... c9999 ]
+Hash 3 → [ c0 c1 c2 c3 ... c9999 ]
+Hash 4 → [ c0 c1 c2 c3 ... c9999 ]
+
+Each row uses a **different hash function**.
+
+
+### How Updates Work (On Every Access)
+
+When key `K` is accessed:
+
+1. Hash `K` with each of the `d` hash functions
+2. Each hash maps `K` to one counter in its row
+3. Increment all `d` counters
+
+So one access updates **4 counters**, not a per-key record.
+
+### How Frequency Is Estimated
+
+To estimate the frequency of key `K`:
+
+1. Hash `K` using the same `d` hash functions
+2. Read the corresponding `d` counters
+3. Take the **minimum** of those values
+
+freq(K) = min(c1, c2, c3, c4)
+
+#### Why Take the Minimum?
+- Hash collisions can only **increase** counts
+- They never decrease counts
+- Taking the minimum minimizes overestimation
+
+This guarantees:
+> **CMS never underestimates frequency**  
+> It may slightly overestimate—but that’s safe for admission decisions.
+
+### Why CMS Is Space Efficient
+
+#### Example Configuration
+- Width = 10,000
+- Depth = 4
+- Counter size = 1 byte
+
+Memory usage:
+10,000 × 4 × 1 byte = 40,000 bytes ≈ 40 KB
+That’s it.
+
+#### Why This Is Powerful
+- 40 KB can represent **millions of keys**
+- No per-key objects
+- No pointers
+- No hash tables
+
+Compare that to exact counting:
+- 10 million keys
+- Even 8 bytes per counter = 80 MB minimum
+- Plus hashmap overhead
+
+CMS is orders of magnitude smaller.
+
+### Why CMS Is Fast
+
+#### Update Cost
+- `O(d)` = constant time (e.g., 4 increments)
+- No memory allocation
+- No locks per key
+
+#### Lookup Cost
+- `O(d)` reads
+- Simple integer comparisons
+
+This makes CMS fast enough to run on **every cache access**, even at millions of QPS.
+
+### Why CMS Scales to Millions of Keys
+
+CMS does **not grow with the number of keys**.
+
+- Memory is fixed at creation time
+- Whether you see:
+  - 10,000 keys
+  - 1 million keys
+  - 100 million keys  
+  → memory usage stays the same
+
+This property is critical for:
+- Long-running services
+- Unbounded key spaces
+- High-cardinality workloads
+
+### Understanding the Error Rate (1–2%)
+
+#### Where Error Comes From
+- Different keys may hash to the same counter
+- Their counts get merged
+- This causes **overestimation**
+
+#### Why Error Is Small
+- Multiple hash functions reduce collision probability
+- Taking the minimum filters most noise
+- With width = 10,000 and depth = 4:
+  - Relative error is usually under 1–2%
+
+#### Why Overestimation Is Acceptable
+In cache admission, we compare:
+freq(candidate) vs freq(victim)
+
+If CMS slightly overestimates:
+- A cold key might occasionally look warmer
+- But truly cold items almost always lose
+- Truly hot items almost always win
+
+The decision remains correct **most of the time**, which is enough to dramatically improve hit rate.
+
+
+### Keeping It Fresh
+To avoid old access history dominating decisions:
+- Counters are periodically aged
+- Example: halve all counts every N accesses
+
+This ensures the sketch reflects **recent behavior**, not ancient popularity.
+
+## Component 2: Window Segment (Burst Absorber)
+
+Some items are accessed in short bursts but haven’t built up frequency yet.
+
+To handle this:
+- 1–2% of the cache is reserved as a **window**
+- Uses simple LRU
+- Absorbs sudden spikes without needing frequency history
+
+## Component 3: Segmented Main Cache
+
+The rest of the cache is split into two LRU-managed regions:
+
+### Probation Segment (~20%)
+- Newly admitted items go here
+- Evicted first
+- Acts as a trial area
+
+### Protected Segment (~80%)
+- Items that prove their value with repeated hits
+- Holds the true working set
+- Resistant to scans
+
+## How W-TinyLFU Makes an Admission Decision
+
+When a cache miss occurs:
+
+1. The requested key becomes a **candidate**
+2. CMS estimates the candidate’s frequency
+3. The eviction victim’s frequency is also checked
+4. Frequencies are compared
+
+### Decision Rule
+- If `freq(candidate) > freq(victim)` → **Admit candidate**
+- Otherwise → **Reject candidate**
+
+If rejected:
+- No eviction happens
+- Cache remains unchanged
+
+### Why This Filters Pollution
+- Scan items have very low frequency
+- One-hit wonders lose the comparison
+- Valuable data stays protected
+
+## Example Admission Flow
+
+- Cache miss for key `K`
+- CMS reports:
+  - `freq(K) = 8`
+  - `victim freq = 3`
+
+Result:
+- `8 > 3` → Admit `K`, evict victim
+
+If instead:
+- `freq(K) = 2`
+- `2 ≤ 3` → Reject `K`, keep victim
+
+## Benefits of W-TinyLFU
+
+- Dramatically reduces cache churn
+- Protects the working set from scans
+- Adapts to workload changes
+- Requires minimal extra memory
+
+### Performance Impact
+- 10%–30% higher hit rates than plain LRU
+- Same cache size
+- Massive backend savings at scale
+
+Example:
+- 100,000 QPS
+- 10 ms backend latency
+- Improving hit rate by 10% saves **10,000 backend calls per second**
+
+## Memory Overhead
+
+- CMS: a few MB even for tens of millions of keys
+- Per-entry metadata: similar to segmented LRU (24–48 bytes)
+- Total memory increase: typically **under 1%** of cache size
+
+## Key Takeaways
+
+- Admission policies prevent low-value data from entering the cache
+- Count-Min Sketch enables fast, space-efficient frequency estimation
+- W-TinyLFU combines:
+  - Burst handling (window LRU)
+  - Scan resistance (segmented LRU)
+  - Smart filtering (TinyLFU admission)
+- Small hit-rate gains translate to huge backend savings
+- W-TinyLFU is a strong default for production caches
+
+## Real-World Examples
+
+### Caffeine Cache
+- High-performance Java caching library
+- Used at companies like Google, Netflix, and Amazon services
+- Real workload traces show:
+  - 10%–30% improvement over LRU
+  - 5%–15% improvement over plain segmented LRU
+
+### Production Impact Example
+- 100,000 QPS
+- 20% miss rate → 20,000 backend calls/sec
+- After W-TinyLFU:
+  - Miss rate drops to 15%
+  - Backend calls drop to 15,000/sec
+  - Saves 5,000 requests/sec and 50 seconds of backend latency per second
+
+## Bottom Line
+Eviction decides **what to remove**.  
+Admission decides **what deserves to be cached**.
+
+W-TinyLFU succeeds because it answers both questions intelligently.
+
+---
+
+# Size- and Cost-Aware Cache Eviction: Making Better Use of Memory
+
+Not all cached data is equal.
+
+Some items are **large**, some are **tiny**.  
+Some are **cheap to fetch**, others are **very expensive**.
+
+Traditional eviction policies ignore this and treat every entry the same.  
+Size- and cost-aware eviction fixes that mistake.
+
+## Why Request Hit Ratio Is Not Always the Right Goal
+
+Most caches optimize for **request hit ratio**:
+> *What percentage of requests are served from cache?*
+
+This works only when:
+- All objects are similar in size
+- All cache misses cost roughly the same
+
+In real systems, this is rarely true.
+
+## When Hit Ratio Becomes Misleading
+
+### Example 1: Byte Efficiency
+- Cache keeps **one 10 MB object**
+- Evicts **100 objects of 10 KB each**
+
+Result:
+- Request hit ratio looks bad
+- **Byte hit ratio is excellent**
+- Backend bandwidth is greatly reduced
+
+### Example 2: Backend Cost
+- Cache keeps many small, cheap objects
+- Evicts a few large, expensive-to-fetch ones
+
+Result:
+- High request hit ratio
+- Higher backend latency and cost
+- Worse overall system performance
+
+👉 The cache is “winning” on paper but losing in reality.
+
+## What Size- and Cost-Aware Policies Optimize
+
+Instead of counting requests, these policies optimize for:
+- **Bytes served from cache**
+- **Backend cost saved**
+- **Latency avoided**
+
+The key question becomes:
+> *How much value does this item provide per byte of cache space?*
+
+## GreedyDual Size Frequency (GDSF)
+
+GDSF is a well-known size- and cost-aware eviction policy used in:
+- CDNs
+- Media caches
+- ML feature stores
+
+It explicitly balances:
+- How often an item is used
+- How expensive it is to fetch
+- How much space it consumes
+
+## How GDSF Calculates Priority
+
+Each cached item gets a **priority score**:
+(priority from recency or frequency + fetch cost) / object size
+
+
+Interpretation:
+- **Numerator** → value provided by keeping the item
+- **Denominator** → memory consumed by the item
+
+The cache evicts the item with the **lowest score**.
+
+This maximizes:
+> **Value per byte of cache memory**
+
+## Concrete Example
+
+### Object A
+- Size: 1 MB
+- Accesses: 10
+- Fetch cost: 100 ms
+
+### Object B
+- Size: 10 KB
+- Accesses: 100
+- Fetch cost: 10 ms
+
+Even though Object B is accessed more often:
+- Object A is larger
+- Object A is much more expensive to fetch
+
+GDSF weighs these trade-offs directly instead of blindly counting hits.
+
+## Estimating Fetch Cost
+
+Fetch cost doesn’t need to be perfect—just reasonable.
+
+Common signals include:
+- Backend latency (p50, p95, p99)
+- Database query cost
+- Remote call duration
+- Explicit cost annotations
+
+Even approximate cost estimates dramatically improve eviction quality.
+
+## Pitfalls of Naive Size-Aware Eviction
+
+### Starvation of Large Objects
+- Very large objects may never be admitted
+- They always lose against smaller ones
+
+### Cache Monopolization
+- One huge, hot object consumes most of the cache
+- Leaves little room for diversity
+
+## Practical Mitigations
+
+Real systems use safeguards such as:
+
+- **Size class partitions**
+  - Separate regions for small and large objects
+- **Cost normalization**
+  - Cap cost-to-size ratios
+- **Dedicated large-object area**
+  - Small portion of cache with its own policy
+- **Dual metrics**
+  - Track both request hit ratio and byte hit ratio
+  - Alert when they diverge significantly
+
+These techniques prevent extreme behavior while preserving benefits.
+
+## Accounting for Real Memory Usage
+
+Eviction decisions must consider **true memory footprint**, not just value size.
+
+### Example Breakdown
+- 10 million entries
+- Average value size: 200 bytes
+- Key size: 50 bytes
+- Metadata: 32 bytes
+
+Total memory per entry:
+200 + 50 + 32 = 282 bytes
+
+Total memory:
+10,000,000 × 282 bytes ≈ 2.82 GB
+
+A size-aware cache must evict based on **total bytes**, not entry count.
+
+## Where Size-Aware Eviction Is Essential
+
+Size- and cost-aware policies are critical when object sizes vary widely:
+
+- **CDNs**
+  - Images, videos, large media files
+- **Object storage caches**
+  - Files range from KBs to GBs
+- **ML feature stores**
+  - Scalars vs embedding vectors
+- **Analytics and data platforms**
+  - Variable payload sizes
+
+## Real-World Examples
+
+### Varnish Cache
+- Popular HTTP cache and CDN component
+- Uses size-aware eviction
+- Tracks byte hit ratio separately from request hit ratio
+- Helps reduce origin bandwidth costs
+
+### ML Feature Serving Cache
+- Feature sizes range from 1 KB to 10 MB
+- Plain LRU causes large embeddings to evict many small features
+- Switching to GDSF:
+  - Retains expensive large features
+  - Evicts cheap small ones
+  - Reduces backend load by ~40%
+
+## Key Takeaways
+
+- Request hit ratio alone can be misleading
+- Size- and cost-aware eviction optimizes **real system efficiency**
+- GDSF balances popularity, size, and fetch expense
+- Safeguards are required to avoid starvation and monopolization
+- Byte-aware eviction is mandatory for modern, heterogeneous workloads
+
+## Bottom Line
+
+A cache is not just about *how often* data is used.  
+It’s about **how much value each byte of memory delivers**.
+
+Size- and cost-aware eviction ensures your cache spends its memory wisely.
+
+---
+
+
+
 
 
