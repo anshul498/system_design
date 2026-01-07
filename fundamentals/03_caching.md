@@ -4026,6 +4026,840 @@ Negative caching must be handled carefully.
 Cache invalidation doesn’t fail loudly — it fails *quietly*. Production systems survive by assuming invalidation will break and layering multiple defenses to contain the blast radius.
 
 ---
+# Distributed Caching: What It Is and Why It Matters
+
+Distributed caching is a core concept in system design that helps applications become **faster, more scalable, and more reliable**. This section explains the idea step by step, using simple language and real-world intuition.
+
+## What Is Distributed Caching?
+
+A **distributed cache** is a shared, in-memory data layer that sits between your application servers and slower backend systems like databases.
+
+Instead of every request going to the database:
+- Frequently accessed data is stored in memory
+- Applications first check the cache
+- The database is only queried when data is missing or expired
+
+### How It’s Distributed
+- The cache is spread across **many machines (nodes)**, not just one big server
+- Each node stores a **portion of the total data**
+- Keys are distributed using **consistent hashing**
+- Virtual nodes help balance data evenly across machines
+
+This setup allows you to:
+- Add more cache servers easily
+- Increase memory and throughput linearly
+- Avoid single points of failure
+
+## Why Distributed Caches Are So Fast
+
+Memory access is dramatically faster than disk or network-based database access.
+
+### Typical Latency Comparison
+- **Cache read**:  
+  - Median (p50): under **1 millisecond**  
+  - Tail (p99): around **1–2 milliseconds**
+- **Database read**:  
+  - Usually **10–100 milliseconds**
+
+This means a cache hit can be **10 to 100 times faster** than a database query.
+
+## Why Hit Rate Is the Most Important Metric
+
+The **cache hit ratio** tells you what percentage of requests are served from cache instead of the database.
+
+### Simple Example
+- At **90% hit rate** → 10% of requests hit the database
+- At **99% hit rate** → only 1% hit the database
+
+That single improvement reduces database traffic by **10×**.
+
+### Why Small Drops Hurt at Scale
+In very large systems:
+- Even a **1–2% drop** in hit rate can generate **hundreds of thousands** of extra database queries per second
+- This can overload databases and cause outages
+
+## Real-World Scale Examples
+
+### Meta (Facebook)
+- Uses a massive Memcached layer in front of sharded MySQL
+- Serves **millions of requests per second**
+- Achieves **sub-millisecond median latency**
+- Uses techniques like:
+  - Client-side sharding
+  - Region-local caches
+  - Lease-based reads to prevent traffic spikes
+
+### Netflix EVCache
+- A Memcached-based distributed cache
+- Handles **millions of requests per second**
+- Data is replicated across **3 availability zones**
+- Clients prefer same-zone reads to:
+  - Keep latency under 1 ms
+  - Avoid cross-zone network costs
+- Short TTLs (seconds to minutes) keep recommendations fresh
+
+### AWS DynamoDB Accelerator (DAX)
+- A fully managed cache tightly integrated with DynamoDB
+- Supports **read-through and write-through** caching
+- Delivers **microsecond-level read latency**
+- Provides up to **10× faster reads** for read-heavy workloads
+
+## Scaling Horizontally with Consistent Hashing
+
+Distributed caches scale by splitting keys across nodes.
+
+### How It Works
+- Each key is mapped to a node using consistent hashing
+- Virtual nodes ensure data is evenly spread
+- Adding more cache servers:
+  - Increases total memory
+  - Increases request capacity
+  - Causes minimal data reshuffling
+
+This makes scaling predictable and safe, even in large clusters.
+
+## Replication for Availability
+
+To handle failures, cache data is often **replicated**:
+- Each partition has:
+  - One **primary**
+  - One or two **replicas**
+- Writes go to the primary
+- Reads can be served from any replica
+
+### Benefits
+- Higher availability
+- Better read scalability
+- Ability to serve reads from nearby replicas for low latency
+
+## Consistency vs Performance Trade-Off
+
+Distributed caches intentionally allow **bounded staleness** to achieve high performance and availability.
+
+### How Freshness Is Managed
+- **TTL (Time To Live)**: data expires automatically after some time
+- **Invalidation**: cache entries are removed when data changes
+- **Write strategies**:
+  - Cache Aside
+  - Read Through
+  - Write Through
+  - Write Back
+
+### Why Eventual Consistency Wins
+Strong consistency would require:
+- Synchronous updates across all cache nodes
+- Extra network hops
+- Lower availability during failures or partitions
+
+Because of this, most large systems prefer:
+- **Eventual consistency**
+- **Short TTLs**
+- Small staleness windows (seconds to minutes)
+
+## Key Takeaways
+
+- In-memory caches are **orders of magnitude faster** than databases
+- Cache hit rate directly controls backend load
+- Moving from 90% to 99% hit rate reduces DB traffic by **10×**
+- Distributed caches scale horizontally using consistent hashing
+- Replication improves availability and read performance
+- Most systems trade strict
+
+---
+# Cache Coherency Strategies  
+**Cache Aside, Read Through, Write Through, and Write Back**
+
+When systems use a cache in front of a database, a key challenge is keeping both layers in sync.  
+**Cache coherency** is about ensuring that the data in the cache does not drift too far from the data stored in the database (the source of truth).
+
+Different cache strategies solve this problem in different ways. Each approach makes tradeoffs between **consistency**, **latency**, and **operational complexity**. Let’s walk through the four most common patterns in a simple and intuitive way.
+
+## 1. Cache Aside (Lazy Loading)
+
+### How it works
+In this pattern, the **application controls everything**.
+
+- **Read flow**
+  - App checks the cache
+  - If the value exists → return it
+  - If missing → read from the database, then store it in the cache
+
+- **Write flow**
+  - App writes directly to the database
+  - Cache entry is either invalidated or updated
+
+### Why it’s popular
+- Cache stays simple
+- Application has full control
+- Works with almost any cache system
+
+### Tradeoff
+There is a **short window of inconsistency**:
+- The database is updated
+- Cache invalidation happens slightly later
+- Some readers may briefly see stale data
+
+To reduce risk, teams usually add **short TTLs (seconds or minutes)** so stale entries eventually expire even if invalidation fails.
+
+### When to use
+- Read-heavy systems
+- Small tolerance for brief staleness
+- Most real-world production systems
+
+## 2. Read Through Cache
+
+### How it works
+Here, the **cache takes responsibility for loading data**.
+
+- Application always reads from the cache
+- If the key is missing:
+  - Cache automatically fetches from the database
+  - Cache stores the value
+  - Cache returns it to the app
+
+The application never directly queries the database on reads.
+
+### Big advantage: Request coalescing
+If thousands of requests ask for the same missing key:
+- The cache sends **one** request to the database
+- Other requests wait or reuse the result
+
+This prevents database overload during cache misses.
+
+### Tradeoff
+- Cache becomes more complex
+- Tighter coupling between cache and database
+
+### When to use
+- High read concurrency
+- Hot keys
+- Systems vulnerable to traffic spikes
+
+## 3. Write Through Cache
+
+### How it works
+All writes go **through the cache first**, and the cache writes to the database **synchronously**.
+
+- Application writes to cache
+- Cache immediately writes to database
+- Write is acknowledged only after DB commit
+
+This ensures:
+- Cache and database are always in sync
+- No stale reads after a write
+
+### Tradeoff
+- Higher write latency
+- Every write waits for database I/O
+
+### When to use
+- Systems that require **read-after-write consistency**
+- Write-heavy workloads where correctness matters more than latency
+
+## 4. Write Back (Write Behind)
+
+### How it works
+This is the most aggressive strategy.
+
+- Writes are acknowledged as soon as they reach the cache
+- Cache stores changes in memory
+- Database is updated **asynchronously** in the background
+
+### Benefit
+- Extremely fast writes
+- Ideal for bursty write workloads
+
+### Risk
+- If the cache crashes before flushing data → **data loss**
+- Requires careful durability mechanisms (replication, write buffers)
+
+### When to use
+- Data is **idempotent** or **reconstructable**
+- Occasional data loss is acceptable
+- Performance is critical
+
+## Quick Comparison
+
+| Strategy       | Read Path                | Write Path                  | Consistency Risk | Latency Impact |
+||--|--||-|
+| Cache Aside   | App loads on miss        | App writes DB, invalidates  | Short staleness  | Low            |
+| Read Through  | Cache loads automatically| App writes separately       | Low              | Low            |
+| Write Through | Cache → DB (sync)        | Cache → DB (sync)           | None             | Higher writes  |
+| Write Back    | Cache serves             | Cache → DB (async)          | Data loss risk   | Very low writes|
+
+
+## Real-World Examples
+
+### 1. Meta (Facebook) – Memcache with Leases
+Meta uses **cache aside** with a lease-based refill system.
+
+- When a hot key expires:
+  - One request gets a lease token to refresh data from MySQL
+  - Other requests receive stale data or wait briefly
+- This prevents a **thundering herd** where thousands of requests hit the database at once
+
+### 2. Netflix – EVCache
+Netflix combines:
+- Cache aside
+- Very short TTLs
+- **Serve stale data on failures**
+
+If the database is down:
+- Cached data is returned even if slightly stale
+- Availability is preserved during outages
+
+### 3. AWS DynamoDB Accelerator (DAX)
+DAX uses:
+- Read through
+- Write through
+
+Applications talk to DAX instead of DynamoDB:
+- Writes are synchronously committed to DynamoDB
+- Reads are served from memory in microseconds
+- Strong API consistency is preserved
+
+### 4. Session Store with Write Back
+User sessions are stored in an in-memory cache:
+
+- Writes acknowledged instantly
+- Changes flushed to DB every few seconds
+- If cache crashes, sessions can be rebuilt from login events
+
+This makes write back acceptable despite its risks.
+
+## Key Takeaways
+
+- **Cache aside** is the most common pattern in production because it is simple and flexible.
+- **Read through** helps prevent database overload by collapsing concurrent cache misses.
+- **Write through** guarantees consistency but increases write latency.
+- **Write back** offers the fastest writes but risks data loss and must be used carefully.
+- Real systems often **combine strategies** based on workload, data criticality, and availability needs.
+
+Understanding these patterns is essential for system design interviews and for building reliable, scalable production systems.
+---
+# Cache Stampede and Hot Key Overload  
+**Common Cache Failure Modes at Scale**
+
+Caching improves performance, but at large scale it introduces its own failure patterns. Two of the most dangerous ones are **cache stampede** and **hot key overload**. Both can overwhelm backend systems in milliseconds if not handled correctly.
+
+This document explains what they are, why they happen, and how production systems defend against them.
+
+## 1. Cache Stampede (Thundering Herd)
+
+### What is a cache stampede?
+A cache stampede happens when a **popular cache entry expires** and **many requests arrive at the same time**.
+
+- All requests check the cache
+- They all see a miss
+- Each one independently queries the database
+- The database gets flooded instantly
+
+This is also called the **thundering herd problem**.
+
+### Why it’s dangerous
+Caches are fast; databases are slow.
+
+- Cache lookup: ~1 ms
+- Database query: ~20 ms
+
+During those 20 ms:
+- Requests keep coming
+- Each one misses the cache
+- Each one hits the database
+
+#### Example amplification
+- Popular key: **50,000 requests/sec**
+- Database latency: **20 ms**
+
+In just 20 ms:
+- `50,000 × 0.02 = 1,000` concurrent database queries
+
+That is a **1,000× spike** caused by a single expired key.
+
+At scale, this can:
+- Overload the database
+- Trigger retries
+- Cause cascading failures across services
+
+
+
+### Cache Stampede Timeline
+
+t = 0 ms
+Key expires
+50k requests/sec arrive
+→ all miss cache
+
+t = 0–20 ms
+Each request hits database
+→ 1,000 concurrent DB queries
+
+t = 20 ms
+First DB response returns
+Cache refilled
+
+Without protection, this repeats every expiration.
+
+## 2. Cache Stampede Mitigations
+
+### 1. Request Coalescing
+Instead of every request fetching data:
+
+- First request triggers the database fetch
+- Other requests wait for the result
+- Response is shared with all waiting requests
+
+**Result:**  
+Thousands of requests collapse into **one database query**.
+
+### 2. Lease-Based Refill
+A stronger version of coalescing.
+
+- Cache gives **one request a lease token**
+- Only the lease holder can refresh the data
+- Other requests:
+  - Wait briefly, or
+  - Receive slightly stale data
+
+This guarantees **exactly one backend fetch** per expiration.
+
+### 3. Soft TTL with Background Refresh
+Use two expiration times:
+
+- **Soft TTL:** data is considered old but still usable
+- **Hard TTL:** data must be refreshed
+
+Flow:
+- Users continue to get slightly stale data
+- A background worker refreshes the cache
+- Users never wait on slow database calls
+
+This trades tiny staleness for much better reliability.
+
+### 4. Jittered TTLs
+Instead of expiring many keys at the same time:
+
+- Randomize TTL by ±10–20%
+- Keys expire gradually instead of simultaneously
+
+This spreads backend load over time and avoids refill spikes.
+
+## 3. Hot Key Overload
+
+### What is a hot key?
+A **hot key** is a cache key that receives **far more traffic than average**.
+
+Examples:
+- Celebrity profiles
+- Viral posts
+- Flash sale products
+- Trending videos
+
+### Why hot keys break systems
+Most distributed caches use **consistent hashing**:
+- Each key maps to a single primary cache node
+
+If:
+- Average key: 10 requests/sec
+- Hot key: 100,000 requests/sec
+
+Then:
+- One cache node gets **10,000× more traffic**
+- CPU, memory, or network limits are hit
+- That node becomes a bottleneck or crashes
+
+## 4. Hot Key Mitigations
+
+### 1. Key Replication
+Duplicate hot keys across multiple cache nodes.
+
+- Same data stored on many nodes
+- Clients spread read requests across replicas
+
+**Result:**  
+Load is distributed horizontally instead of overwhelming one node.
+
+### 2. Per-Key Rate Limiting
+Protect cache nodes by enforcing limits:
+
+- Cap requests per second per key
+- Reject or degrade excess traffic
+
+This prevents one key from taking down the entire cache cluster.
+
+### 3. Key Splitting
+When possible, break one logical key into many physical keys.
+
+Example:
+- Instead of one counter, use multiple shards
+- Aggregate results client-side
+
+This only works when data semantics allow it.
+
+## 5. Real-World Examples
+
+### Example 1: Meta (Facebook) – Cache Stampede Protection
+- A viral celebrity post receives **100,000 reads/sec**
+- Cache uses **lease-based refill**
+- When key expires:
+  - One request refreshes from backend
+  - Other 99,999 requests get stale data
+
+This prevents a massive query spike to MySQL.
+
+### Example 2: Netflix – Hot Key Replication
+- New show release causes **500,000 requests/sec**
+- Metadata key replicated across:
+  - 10 nodes
+  - 3 availability zones
+- Client-side load balancing distributes reads
+
+Per-node load drops to ~16,000 requests/sec.
+
+### Example 3: E-Commerce Flash Sale
+- Product page jumps from 100 → 50,000 requests/sec
+- Without protection:
+  - Cache miss triggers 50,000 DB queries
+- With request coalescing:
+  - One database fetch
+  - Result shared with all waiting users
+
+## 6. Observability and Guardrails
+
+At large scale, prevention alone is not enough.
+
+Systems must monitor:
+- Per-key request rate
+- Cache miss spikes
+- Backend query amplification
+- Load imbalance across cache nodes
+
+### Why this matters
+At Meta scale:
+- Even a **2% drop in cache hit rate**
+- Can generate **hundreds of thousands** of extra database queries per second
+
+Alerts should focus on:
+- Backend load
+- Not just cache hit ratios
+
+## Key Takeaways
+
+- **Cache stampede** happens when many requests miss the cache at once, causing massive backend amplification.
+- Amplification roughly equals:  
+  `(backend latency ÷ cache latency) × request rate`.
+- **Lease-based refill** and **request coalescing** are the most effective stampede defenses.
+- **Hot keys** overload individual cache nodes due to uneven traffic distribution.
+- Hot key fixes include **replication**, **rate limiting**, and **key splitting**.
+- Strong **observability and circuit breakers** are essential at scale.
+- Production systems often combine multiple strategies to stay resilient under extreme load.
+---
+
+# Consistent Hashing, Replication, and Rebalancing in Distributed Caches
+
+Distributed caches help scale memory and throughput by splitting keys across multiple nodes. To do this efficiently and reliably, systems rely on **consistent hashing**, **replication**, and careful **rebalancing** strategies.
+
+
+
+## 1. Consistent Hashing
+
+### What is it?
+Consistent hashing is a method to assign keys to cache nodes in a way that minimizes data movement when nodes are added or removed.
+
+- Each cache node gets multiple **positions on a logical hash ring** (called virtual nodes, typically 100–500 per physical node)
+- Each key is hashed to a point on the ring
+- The key is assigned to the **first node clockwise** from that point
+
+### Why use virtual nodes?
+Virtual nodes ensure:
+
+- Even distribution of keys across nodes
+- Minimal disruption when nodes join or leave
+- Avoiding hotspots on certain nodes
+
+#### Example:
+- Node A, B, C are on the ring
+- Key X hashes to a point between Node A and B → assigned to Node B
+- If Node B leaves, Key X moves to Node C
+- Adding Node D only moves ~1/N of keys (N = total nodes)
+
+Naive modulo sharding would remap most keys if a node is added, causing huge cache misses.
+
+
+
+## 2. Replication for Availability and Read Scaling
+
+Replication adds redundancy and allows faster reads:
+
+- Each partition has:
+  - **Primary node**: handles writes
+  - **One or two replicas**: asynchronously receive updates
+- Reads can go to any replica
+- Clients often read from **same availability zone (AZ)** to reduce latency and network costs
+
+### Example:
+- Netflix EVCache replicates data across **3 AZs**
+- If one zone fails:
+  - Only one replica is lost
+  - Reads automatically switch to remaining replicas
+- Asynchronous replication keeps **write latency low** (sub-millisecond)
+- Some critical systems use **synchronous replication** to reduce risk of data loss at the cost of slightly higher write latency (few milliseconds)
+
+
+
+## 3. Rebalancing When Nodes Join or Leave
+
+Adding or removing nodes can create **rebalance storms**:
+
+- Keys are redistributed
+- Many cache misses occur simultaneously
+- Backend databases can get overloaded
+
+### Mitigation Strategies
+
+1. **Gradual traffic shifting**
+   - Mark new nodes as **not ready**
+   - Background process **pre-fills keys** from existing nodes
+   - Start serving traffic slowly
+
+2. **Sticky client maps**
+   - Delay updating hash ring info for clients
+   - Gives nodes time to warm up
+
+3. **High number of virtual nodes**
+   - 300+ virtual nodes per physical server
+   - Spreads rebalancing load across many nodes
+   - Reduces hotspots and backend query spikes
+
+### Impact
+- Poorly managed rebalancing:
+  - 10% sudden key shift → hit rate drop of 10 points
+  - Extra database QPS of 100,000+ at large scale
+- Pre-warming and gradual rollout are essential in production
+
+
+
+## Key Takeaways
+
+- **Consistent hashing with virtual nodes** keeps key distribution balanced and minimizes movement during node changes.
+- **Replication** increases availability and allows read fan out. Reads prefer local replicas for low latency.
+- **Rebalancing storms** can cause massive cache misses and backend overload.
+- **Warm up strategies** (pre-fill, gradual traffic shift, sticky maps) mitigate these spikes.
+- **High virtual node counts** smooth out rebalancing across all nodes.
+
+## Real-World Examples
+
+1. **Meta mcrouter**
+   - Uses consistent hashing with virtual nodes for memcache
+   - Adding 10 new servers to a 100-server pool:
+     - Each new server takes ~1% of keys from existing servers
+     - Background warming prevents hit rate drops
+
+2. **Netflix EVCache 3-AZ replication**
+   - Each key is stored in one node per AZ
+   - Local reads under 1 ms
+   - Cross-AZ failover latency 2–3 ms
+   - Ensures continuous availability even during node failures
+
+3. **Distributed cache with 200 virtual nodes per server**
+   - 10 servers → 2,000 total positions
+   - Adding one server adds 200 positions → each takes ~0.5% keys from nearby nodes
+   - Background warming over 10 minutes prevents traffic spikes
+
+---
+# Cache Eviction Policies, Admission Control, and Capacity Planning
+
+Caches have limited memory, so deciding **which keys to remove** when full is crucial. Poor eviction strategies can lower hit rates and overload backend systems. Let's break down the key concepts and production practices.
+
+
+
+## 1. Cache Eviction Policies
+
+### Least Recently Used (LRU)
+- Removes the **oldest accessed key** first
+- Works well if recently used keys are likely to be reused (**temporal locality**)
+- **Problem:** Vulnerable to **scan pollution**  
+  - Example: A batch job reads 10 million unique keys once → evicts hot keys, dropping hit rate by 10–20%  
+
+### TinyLFU (Admission Policy)
+- Tracks **key access frequency** using a compact counting sketch
+- Only admits **new keys that are more popular than eviction candidates**
+- Prevents cold or one-time keys from polluting the cache
+- Used in **Caffeine** (Java caching library) with segmented LRU → near-optimal hit rates
+
+### Negative Caching
+- Caches **non-existent keys** (cache the miss) for a very short TTL (seconds)
+- Prevents repeated backend queries for missing data (common in attacks or bugs)
+- **Caution:** TTL must be short (<10s) to avoid hiding newly created data
+
+### Size-Aware Eviction
+- Considers **object size**, access frequency, and recency
+- Example: Evicting a 10 MB object vs 10,000 small 1 KB objects
+- Policies like **Greedy Dual Size Frequency** balance size and popularity
+- Max object size limits (1–10 MB) prevent large items from evicting many small hot keys
+
+
+
+## 2. Cache Admission and Pollution Control
+
+- **TinyLFU** protects cache from one-hit wonders and large scans  
+  Example: A recommendation service scanning 10 million historical users only admits 5% of keys, keeping space for 50,000 hot keys serving 100,000 requests/sec  
+
+- **Negative caching** reduces backend load during attacks  
+  Example: API receives 10,000 requests/sec for non-existent users → caching “not found” for 5s cuts backend queries to 2,000/sec  
+
+- **Size-aware eviction** maintains hit rate for hot small objects  
+  Example: Video cache stores 1 KB thumbnails and 5 MB manifests. Eviction prioritizes large manifests to keep thumbnails hot
+
+
+
+## 3. Capacity Planning
+
+Planning cache size is essential for **stable hit rates**:
+
+1. Estimate the **working set size**:
+   - Measure 95th or 99th percentile of unique keys over time windows (1h, 4h, 24h)
+   - Multiply by average object size + 20–30% overhead (metadata, fragmentation)
+
+2. Add **memory headroom**:
+   - Keep 20–30% free memory to limit eviction churn
+   - Helps absorb traffic spikes without hurting hit rate
+
+3. Observability & Alerts:
+   - Track:
+     - Eviction rate (evictions/sec)
+     - Item churn (insertions/sec)
+     - Memory fragmentation
+     - Per key size distribution
+   - Correlate with **hit ratio** and **backend load**
+   - Alert when eviction or backend query rate spikes
+
+### Example:
+- Service: 200,000 requests/sec
+- Average value: 1 KB
+- Target hit rate: 99%
+- Estimated cache: 400–600 GB (after replication + overhead)
+
+
+
+## 💡 Key Takeaways
+
+- **LRU** is simple and effective but vulnerable to scan pollution and one-hit wonders.
+- **TinyLFU** prevents cold keys from evicting hot keys, boosting hit rates.
+- **Negative caching** reduces repeated queries for missing data; keep TTL short.
+- **Size-aware eviction** balances object size and frequency, avoiding large items dominating memory.
+- **Capacity planning** ensures cache can handle production traffic with headroom to absorb spikes.
+- Monitoring eviction, churn, and backend load is essential for healthy cache performance.
+
+
+
+## 📌 Real-World Examples
+
+1. **TinyLFU Admission**  
+   - Recommendation service scanning 10 million historical users  
+   - Rejects 95% of cold keys, preserving space for 50,000 hot keys serving real-time traffic at 100,000 requests/sec  
+
+2. **Negative Caching for User Lookup**  
+   - During credential stuffing attacks: API sees 10,000 requests/sec for non-existent users  
+   - 5-second negative cache reduces backend queries to 2,000/sec  
+
+3. **Size-Aware Eviction in Media Cache**  
+   - Thumbnails (1 KB) and video manifests (5 MB)  
+   - Eviction policy favors large manifests, keeping frequently accessed thumbnails hot and maintaining hit rate
+
+---
+# Multi-Region Caching, Invalidation, and Consistency-Latency Tradeoffs
+
+Caching across multiple regions adds complexity in **consistency, latency, and cost**. Let’s break down how production systems handle it and the tradeoffs involved.
+
+
+
+## 1. Independent Regional Caches
+
+### Concept
+- Each region (e.g., **US East, EU West, Asia Pacific**) has its **own cache cluster**
+- The **database or origin** remains the single source of truth
+- Writes go to the origin, and **cache updates propagate asynchronously** to each region
+- Local reads are extremely fast (**<1 ms p50**) and avoid expensive cross-region traffic
+
+### Tradeoff
+- **Pros:**  
+  - Sub-millisecond local reads  
+  - Minimal network cost (cross-region transfers cost $0.01–0.02 per GB)  
+- **Cons:**  
+  - **Eventual consistency**: a write in US East may take **seconds to tens of seconds** to reflect in EU West or Asia Pacific caches  
+  - Cross-region reads are slow (**50–150 ms p50, >200 ms p99**) and expensive
+
+
+
+## 2. Global Hot Data Caches
+
+- Some critical data is shared globally (e.g., popular metadata or configuration)
+- A **small global cache** replicates updates across all regions
+  - **Synchronous replication:** write waits until all regions confirm → stronger consistency but higher write latency
+  - **Asynchronous replication:** faster writes, but small window of staleness
+
+### Example Strategies
+- Netflix:  
+  - **Bulk personalization data** → regional caches, eventual consistency  
+  - **Critical metadata** → globally replicated cache for stronger consistency
+- Amazon CloudFront (CDN):  
+  - Uses **push invalidation** to all edge caches  
+  - Most edges purge in 10–30 seconds, some up to 60 seconds
+
+
+
+## 3. Version-Based Invalidation
+
+- Include a **monotonic version number** or logical sequence in cache entries
+- Clients reject entries if a newer version exists
+- Limits the impact of delayed invalidations and bounds staleness
+
+
+
+## 4. Latency and Cost Considerations
+
+| Read Type           | Latency          | Cost                   |
+|--|-|--|
+| Same-region cache  | <1 ms (p50)    | Minimal               |
+| Cross-region cache | 50–150 ms (p50), >200 ms (p99) | $0.01–0.02 per GB |
+
+- **Observation:** Cross-region reads are too slow and expensive for latency-sensitive traffic
+- **Best practice:** Serve most reads from local region caches
+
+
+
+## 💡 Key Takeaways
+
+- **Independent regional caches** give sub-millisecond local reads but accept seconds of staleness between regions.
+- **Cross-region reads** are slow and costly, making them unsuitable for user-facing latency-sensitive paths.
+- **Global hot data caches** provide stronger consistency at higher write latency and complexity.
+- **Push invalidation** (event streams or CDNs) propagates updates globally but takes seconds to minutes.
+- **Version-based invalidation** limits the impact of delayed invalidations.
+- The core tradeoff is **latency & cost vs. consistency**: local reads are fast and cheap, cross-region reads are slow and expensive, and staleness is acceptable for most cached data.
+
+
+
+## 📌 Real-World Examples
+
+1. **Global Social Network**
+   - User updates profile in US East
+   - US East cache invalidates almost immediately (<1 ms)
+   - EU West and Asia Pacific caches update asynchronously in 2–5 seconds → European users may see slightly stale profiles
+
+2. **Netflix EVCache**
+   - Personalized video lists served locally in <1 ms
+   - Regional independence: EU West cache updates from US East via Kafka stream in 3–8 seconds  
+   - Users in EU temporarily miss the new video in the cache
+
+3. **Amazon CloudFront**
+   - E-commerce site updates a product image
+   - Purge requests sent globally to edge caches
+   - Most edges purge in 10–30 seconds, remote edges up to 60 seconds  
+   - Some users may see old images until purge completes
+
+---
+
 
 
 
