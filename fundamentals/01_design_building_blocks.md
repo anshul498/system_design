@@ -1562,4 +1562,609 @@ A **noisy neighbor** is a tenant or event type that dominates shared resources, 
 3. **SaaS Multi-Tenant Kafka:**  
    Tenant A publishes 1,000 events/sec, tenant B only 10/sec. Hashing by tenant ID hotspots one partition. Solution: split tenant A across 10 logical keys to balance load.
 ---
+# Understanding Latency and Throughput: Core Concepts and Measurements
+
+When designing systems, two of the most critical metrics are **latency** and **throughput**. They define how fast your system responds and how much work it can handle at once.
+
+## 1. What is Latency?
+
+**Latency** is the time it takes to complete a single operation from start to finish. In other words, it is the delay from when a request is sent until its response is received.
+
+### Important Points:
+- **Measure with percentiles, not averages:** Tail latency (p95, p99) matters more than average latency because outliers affect user experience.  
+  - Example: A system with 10 ms average latency but 500 ms p99 feels broken to 1% of users.
+- **Physical minimums exist:**
+  - Fiber optic speed: ~200,000 km/s → NYC to London takes 27–30 ms one way.
+  - Device access: SSD random reads ~100–200 µs, spinning disk seeks 5–10 ms.
+- **Variable contributors:** Queues, lock contention, garbage collection pauses, and network retransmissions.
+
+## 2. What is Throughput?
+
+**Throughput** measures how much work a system can perform over time. Common units include:
+- Requests per second (RPS)
+- Bytes per second
+- Transactions per second
+
+Throughput reflects **system capacity, parallelism, and efficiency**.
+
+## 3. How Latency and Throughput Interact
+
+These metrics are connected through **Little's Law** and **network physics**:
+
+### Little’s Law
+Concurrency = Throughput × Latency
+
+- Example: To serve 10,000 requests/sec with 50 ms latency, about 500 requests must be in flight:  
+  `10,000 × 0.05 = 500`
+
+### Bandwidth Delay Product (BDP)
+- Determines maximum network throughput:  
+
+BDP = Bandwidth × Round Trip Time (RTT)
+
+- Example: 10 Gbps link with 80 ms RTT → BDP = 100 MB  
+If TCP or application buffers are only 16 MB, throughput is limited to 1.6 Gbps, regardless of link capacity.
+
+### Round Trip Multipliers
+- Protocols requiring multiple handshakes (e.g., TLS full handshake = 2 RTTs) add extra delay.
+- Example: NYC to London path with 60 ms RTT → 3 round trips add 180 ms startup latency before data flows.
+
+## 4. Why Latency Percentiles Matter
+
+Real-world impact:
+- **Amazon:** Adding 100 ms latency costs ~1% of sales.
+- **Google:** Artificial 500 ms delay reduced user traffic by 20%.
+- **Netflix:** Reduces startup latency for HD streams by deploying caches close to users (metro edge POPs), lowering RTT from 60+ ms to single digits.
+
+## 5. Key Takeaways
+
+- **Latency:** Measure p50, p95, p99; tail latency drives user experience.  
+- **Physical limits:** Fiber propagation and device access times set minimum latency floors.  
+- **Throughput:** Measures work per unit time, shows system efficiency.  
+- **Little's Law:** Concurrency needed = throughput × latency.  
+- **BDP:** Network throughput limited by bandwidth × RTT; buffers must be sized appropriately.  
+- **Round trips:** Multiple handshakes compound latency; reducing RTT has multiplicative benefits.  
+
+## 6. Examples
+
+1. **TCP Window Limit:**  
+ 64 KB window, 100 ms RTT → max throughput = 64 KB / 0.1 s ≈ 5.1 Mbps, regardless of available bandwidth.
+
+2. **Google Web Search:**  
+ Artificial 500 ms delay caused 20% drop in traffic → drove optimization for hedged requests and reduced fanout to protect p99 latency.
+
+3. **Cross-Region RTT:**  
+ NYC to London fiber RTT = 55–65 ms; edge POP with 10–20 ms RTT reduces startup latency by ~3× for multi-round-trip protocols.
+
+4. **Netflix HD Streaming:**  
+ Each stream needs 3–7 Mbps with 1–2 second startup target → caching inside ISP networks lowers RTT to single-digit ms, improving user experience.
+
+---
+
+# How Latency and Throughput Interact: Queuing and Utilization
+
+Latency and throughput are closely linked, and understanding their interaction is crucial for building reliable systems. Queuing theory and resource utilization explain why performance can degrade suddenly under high load.
+
+
+
+## 1. Queuing and Utilization
+
+In a system with a single server or processing queue:
+
+- **Service rate (μ):** How many requests per second the system can handle.
+- **Arrival rate (λ):** Incoming requests per second.
+
+### Average Wait Time
+
+The average time a request spends waiting in the queue grows as:
+
+Average Wait Time ≈ 1 / (μ − λ)
+
+
+- As **utilization (λ/μ)** approaches 100%, queue times rise sharply.
+- Example:  
+  - 80% utilization → ~10 ms queuing delay  
+  - 95% utilization → ~200 ms queuing delay
+
+**Rule of Thumb:** Keep utilization below 70% for services with strict latency targets to avoid volatile tail latency.
+
+
+
+## 2. Latency vs Throughput Tradeoffs
+
+Optimizations that improve throughput can increase latency, and vice versa.
+
+### Batching
+
+- Collect multiple requests into a single batch.
+- **Pros:** Amortizes overhead (fewer system calls, better device utilization, compression benefits), boosting throughput.
+- **Cons:** Adds queuing delay equal to batch window.  
+  - Example: 1-second batching → each request waits up to 1 second before processing.
+
+### Compression
+
+- Trades CPU time for reduced network transfer.
+- Example 1 (slow link): 100 Mbps, 1 MB payload → compress to 500 KB, 5 ms CPU → latency drops from 80 ms → 45 ms.
+- Example 2 (fast link): 1 Gbps, same payload → compression adds 5 ms CPU vs 8 ms uncompressed → latency increases slightly to 9 ms.
+
+**Design Goal:** Find the optimal balance between throughput and latency for your workload.
+
+
+
+## 3. Fanout Amplifies Tail Latency
+
+In distributed systems, requests often fan out to multiple services.
+
+- Each service has its own tail latency (e.g., p99 = 100 ms).
+- Probability all services respond under 100 ms decreases as fanout increases:  
+
+100 services, each p99 100 ms → Probability all <100 ms = 0.99^100 ≈ 0.366 (37%)
+
+
+- **Implication:** 63% of requests exceed 100 ms due solely to tail amplification.
+- **Mitigation Strategies:**
+  - Hedged requests: issue duplicate after delay.
+  - Aggressive timeouts.
+  - Reduce fanout width/depth.
+  - Request reordering (Google Search pipelines use this).
+
+
+
+## 4. Key Takeaways
+
+- Queue wait times grow non-linearly as utilization approaches 100% (1/(μ − λ)).
+- Operate services at 50–70% utilization for stable p99 latency.
+- **Batching:** Increases throughput but adds latency up to batch window.
+- **Compression:** Helps on slow links, may hurt on fast links.
+- **Fanout:** Amplifies tail latency; high fanout → higher chance of slow responses.
+- Little's Law guides capacity planning:  
+
+Concurrency = Throughput × Latency
+
+Example: To serve 15,000 RPS at 70 ms latency → ~1,050 requests in flight.
+
+
+
+## 5. Examples
+
+1. **Capacity Planning:**  
+ - Median service time = 5 ms/request (μ = 200 RPS/core)  
+ - 16 cores → 3,200 RPS capacity  
+ - Target peak arrival = 2,200 RPS (69% utilization) → maintain tail latency SLOs
+
+2. **Google Spanner:**  
+ - Adds commit wait ≤ 7 ms for TrueTime uncertainty  
+ - Increases write latency slightly but ensures strong consistency at scale.
+
+3. **Compression Tradeoff:**  
+ - 100 Mbps link, 1 MB payload → 80 ms uncompressed  
+ - Compress to 500 KB, 5 ms CPU → 45 ms total (win)  
+ - 1 Gbps link → 8 ms uncompressed, 9 ms compressed (loss)
+
+4. **Bufferbloat Example:**  
+ - Large network buffers maintain high throughput metrics  
+ - Under load, queuing latency can spike hundreds of milliseconds  
+ - Interactive apps feel slow despite high measured throughput
+
+---
+
+# Latency vs Throughput: Trade-Offs in System Design
+
+Every major system design decision involves balancing **latency** (how fast a single operation completes) against **throughput** (how much work the system can do per unit time). Understanding these trade-offs is key to building scalable and responsive systems.
+
+
+
+## 1. Consistency Models
+
+Consistency guarantees directly affect latency and throughput:
+
+- **Linearizable (Strong) Consistency:**
+  - Requires coordination across replicas or partitions.
+  - Example: Google Spanner adds ~7 ms commit wait per write to account for TrueTime uncertainty.
+  - **Pros:** Strong guarantees, predictable results.
+  - **Cons:** Adds latency; throughput is limited by coordination overhead.
+  - **Use Case:** Financial transactions, bookings, or payment systems.
+
+- **Eventual Consistency:**
+  - Writes are batched and applied asynchronously (e.g., Cassandra with LSM trees).
+  - **Pros:** High write throughput, scalable.
+  - **Cons:** Read amplification (reads must check multiple versions) and temporary staleness.
+  - **Use Case:** Social media feeds, analytics pipelines.
+
+**Summary:** Choose strong consistency when correctness matters more than speed; choose eventual consistency to maximize throughput where staleness is tolerable.
+
+
+
+## 2. Data Locality and Replication
+
+Replication strategy affects latency and throughput:
+
+- **Local Replicas:**
+  - Serve reads near users → low latency (5–10 ms in Tokyo instead of 150+ ms from the US).
+  - Boosts throughput by offloading reads from distant data centers.
+
+- **Synchronous Cross-Region Writes:**
+  - Requires quorum confirmation across regions.
+  - Adds significant latency (50–150 ms per write).
+
+- **Asynchronous Replication:**
+  - Writes complete locally first → low latency, high throughput.
+  - Risk of replication lag or temporary inconsistency.
+
+**Example:**  
+- Netflix uses asynchronous replication for streaming workloads (eventual consistency).  
+- Banks use synchronous replication in-region to avoid data loss, accepting higher latency.
+
+
+
+## 3. Concurrency and Parallelism
+
+Parallelism increases throughput but can hurt latency if overused:
+
+- Adding threads, connections, or tasks improves throughput.
+- Beyond **70–80% utilization**, contention for shared resources (locks, memory, network) causes **tail latency spikes**.
+- **Best Practice:** Run steady state at **50–70% capacity**. Use autoscaling or load shedding for bursts.
+
+
+
+## 4. Batching and Interactivity
+
+- **Batching:** Groups multiple requests to improve throughput by reducing per-request overhead.
+  - Adds queuing delay equal to the batch window.
+  - Example: 1-second batch → each request can wait up to 1 second.
+- **Streaming / Single-record processing:** Minimizes latency but may underutilize resources.
+
+
+
+## 5. Caching
+
+- Edge or memory caches reduce read latency dramatically (microseconds vs milliseconds for backend).
+- **Pros:** Lower latency, reduced backend load.
+- **Cons:** Inconsistency windows, cache stampedes, uneven load without careful invalidation.
+
+
+
+## 6. Protocol Chattiness and Network Considerations
+
+- Round trips multiply latency, especially on high RTT paths.
+  - Example: 3 RTTs on a 60 ms path → 180 ms startup delay before data flows.
+- Coalescing or pipelining requests improves throughput but can create head-of-line blocking if not designed carefully.
+
+
+
+## Key Takeaways
+
+- **Consistency vs Latency:** Strong consistency adds coordination latency; eventual consistency boosts throughput at cost of temporary staleness.
+- **Replication:** Local replicas reduce read latency; synchronous cross-region writes increase latency, asynchronous writes boost throughput but may lag.
+- **Concurrency:** More parallelism increases throughput up to 70–80% utilization; beyond that, tail latency spikes.
+- **Batching:** Improves throughput but adds per-item latency; streaming reduces latency but may underutilize system.
+- **Caching:** Microsecond cache hits dramatically reduce latency and backend load, but need careful invalidation.
+- **Protocol Chattiness:** Fewer round trips reduce latency; coalescing increases throughput but may create blocking if streams are not prioritized.
+
+
+
+## Examples
+
+1. **Financial vs Social Media:**
+   - Financial: Linearizable writes, accept 7–20 ms latency.  
+   - Social media: Eventual consistency, maximize throughput for millions of posts/sec.
+
+2. **Netflix vs Banking:**
+   - Netflix: Asynchronous replication, eventual consistency, high throughput for streaming (15–25 Mbps per 4K stream).  
+   - Banks: Synchronous replication, strong consistency, accept higher latency to prevent data loss.
+
+3. **Cache Hit vs Miss:**
+   - Memory cache hit: 1–10 μs  
+   - Backend round trip: 10–100+ ms → 1000–10,000× difference.
+
+4. **TCP Coalescing (Nagle Algorithm):**
+   - Coalesces small writes → better throughput for bulk transfers, adds tens of ms latency for interactive RPCs.  
+   - Disabling Nagle (TCP_NODELAY) → reduces latency but increases packet overhead and CPU.
+---
+# Failure Modes in Distributed Systems: Tail Latency, Queuing Collapse, and Retry Storms
+
+Distributed systems are powerful, but they face subtle failure modes that can dramatically increase latency or even crash services. Understanding **tail latency amplification**, **queuing collapse**, and **retry storms** helps design resilient systems.
+
+
+
+## 1. Tail Latency Amplification
+
+When a request fans out to multiple services, overall response time is determined by the **slowest service**.
+
+- **Example:**  
+  - 100 parallel services, each with a p99 of 100 ms.  
+  - Probability all complete under 100 ms: 0.99^100 ≈ 37%.  
+  - Result: 63% of requests exceed 100 ms **even though each service is healthy**.  
+
+- **Compounded Effect:**  
+  - Two layers of 100 services each → 10,000 leaf requests → almost every request exceeds single-service p99.
+
+- **Mitigation Strategies:**  
+  - Reduce fanout width: denormalize data or optimize routing.  
+  - Reduce fanout depth: collapse service layers.  
+  - Hedged requests: issue duplicates after a latency threshold.  
+  - Tail-tolerant designs: backup requests with cancellation once one succeeds.
+
+
+
+## 2. Near-Saturation Queuing Collapse
+
+Queues grow non-linearly as system utilization approaches 100%.
+
+- **Formula:**  
+  \[
+  \text{Average wait time} = \frac{1}{\mu - \lambda}
+  \]  
+  - μ = service rate, λ = arrival rate.
+
+- **Example:**  
+  - 80% utilization → 10 ms queuing delay  
+  - 95% utilization → 200+ ms delay  
+  - 98% utilization → delays spike to seconds
+
+- **Hysteresis:**  
+  - Queues take a long time to drain even after load drops, because backlog consumes most of the system’s capacity.
+
+- **Mitigation Strategies:**  
+  - Keep utilization below 70% for services with strict latency SLOs.  
+  - Admission control: reject or queue requests early.  
+  - Load shedding: drop low-priority work under high load.
+
+
+
+## 3. Retry and Hedge Storms
+
+Retries or hedged requests can amplify load during partial failures, causing **cascading collapse**.
+
+- **Scenario:**  
+  - Backend at 90% capacity experiences slow responses.  
+  - Clients retry immediately → load doubles to 180% → service fails.  
+
+- **Risks:**  
+  - Duplicate side effects (double charges, duplicate notifications) if requests are not idempotent.  
+
+- **Mitigation Strategies:**  
+  - Exponential backoff with jitter: spread retries over time.  
+  - Limit concurrent retries per client (e.g., max 1 backup request).  
+  - Circuit breakers: stop requests to struggling services to allow recovery.  
+  - Idempotency & deduplication: track request IDs to prevent repeated side effects.  
+  - Hedge tuning: trigger duplicates only at p95/p99 and cap concurrent hedges (as Google Search does).
+
+
+
+## Key Takeaways
+
+- **Fanout Tail Amplification:** Wide or deep fanout dramatically increases p99 latency.  
+- **Queuing Collapse:** Latency explodes near 100% utilization; small spikes can cascade into failure.  
+- **Hysteresis:** Backlogs drain slowly; recovery is not instantaneous.  
+- **Retry Storms:** Immediate retries or hedges can double load, pushing systems into collapse.  
+- **Side Effect Duplication:** Idempotency is critical to prevent duplicate operations.  
+- **Layered Mitigation:** Combine utilization limits, admission control, load shedding, exponential backoff, rate-limited hedges, circuit breakers, and idempotency.
+
+
+
+## Examples
+
+1. **Google Search:**  
+   - Uses hedged requests triggered at p95/p99 latency thresholds.  
+   - Caps concurrent backups (max 1) and suppresses duplicates to reduce tail latency without overload.
+
+2. **Bufferbloat:**  
+   - Large network buffers maintain high throughput but cause hundreds of milliseconds of queuing latency.  
+   - Interactive apps suffer despite good throughput metrics.
+
+3. **GC Pause / CPU Steal:**  
+   - Stop-the-world garbage collection or noisy neighbors cause p99.9 spikes of hundreds of milliseconds, even if p50/p95 are healthy.  
+   - Especially relevant in shared cloud environments.
+
+4. **Cold Cache Thundering Herd:**  
+   - Synchronized cache expirations cause all requests to hit the backend simultaneously.  
+   - Requires TTL jitter and request coalescing to prevent backend overload.
+---
+# Implementation Patterns for Latency and Throughput Optimization
+
+Optimizing latency and throughput in distributed systems requires concrete strategies grounded in measurement, budgeting, and careful design. Key techniques include **latency budgets**, **hedged requests**, **queue management**, and **BDP-aware tuning**.
+
+
+
+## 1. Latency Budgets
+
+A latency budget breaks down the total allowed end-to-end response time into smaller allocations for each part of the request path.
+
+- **Set percentile-based SLOs:**  
+  - Example: p99 ≤ 200 ms for user-facing requests.
+- **Decompose across hops:**  
+  - 20 ms: network RTT to edge POP  
+  - 5–10 ms: cache/CDN lookup  
+  - 40–60 ms: origin compute  
+  - Headroom: 2 parallel backend calls, each with p99 ≈ 30 ms, plus hedging after 40 ms
+- **Enforce budgets:**  
+  - Use timeouts and deadlines propagated through the call stack.
+- **Track latency histograms:**  
+  - Tools like HdrHistogram provide high-resolution percentile metrics under varying load.
+
+- **Capacity planning using Little’s Law:**  
+  - Example: To serve 15,000 RPS at 70 ms p95 latency → ~1,050 requests in flight (15,000 × 0.07)  
+  - Size thread pools, connection pools, and async event loops to match concurrency requirements.
+
+
+
+## 2. Queue Management
+
+Queues can dramatically affect tail latency if not carefully controlled.
+
+- **Keep utilization below 70–80%** in steady state; tail latency spikes non-linearly near saturation.
+- **Admission control:**  
+  - Reject or queue requests early when approaching capacity instead of letting them fail deeper in the stack.
+- **Multiple small queues vs single FIFO:**  
+  - Prevents head-of-line blocking where one slow request stalls all others.
+- **Bound queue lengths:**  
+  - Example: if a hop has 50 ms service time and end-to-end SLO is 200 ms, queue should not exceed 3–4 items.
+- **Adaptive batching:**  
+  - Batch requests when the queue is non-empty to amortize overhead.  
+  - Immediately dispatch if queue is empty.  
+  - Use latency guards to flush every X milliseconds to cap per-item latency.
+
+
+
+## 3. Bandwidth Delay Product (BDP) Tuning
+
+Throughput over high-latency networks depends on keeping enough data in flight.
+
+- **BDP formula:**  
+  \[
+  \text{BDP} = \text{Bandwidth} \times \text{RTT}
+  \]
+- **Example:**  
+  - 5 Gbps link with 60 ms RTT → BDP ≈ 37.5 MB  
+  - TCP window or application buffers smaller than BDP limit throughput below link capacity.
+- **Tuning tips:**  
+  - Modern Linux can auto-tune receive buffers.  
+  - Explicitly tune send buffers and application-level flow control for high throughput.
+
+
+
+## 4. Hedged Requests
+
+Hedging improves tail latency by sending a backup request if the original exceeds a high percentile threshold.
+
+- **When to hedge:** p95 or p99 latency thresholds.
+- **Capping hedges:**  
+  - Example: max 1 backup request per original.  
+  - Add per-client jitter to avoid synchronized bursts.
+- **Ensure idempotency:**  
+  - Track request IDs and suppress duplicates server-side.
+- **Trade-off:**  
+  - Adds 10–20% more requests under normal load, but can cut p99 latency by 2×–5×.
+
+
+
+## Key Takeaways
+
+- **Percentile-based SLOs:** Decompose end-to-end latency into per-hop budgets and enforce with timeouts.  
+- **Capacity planning:** Use Little’s Law to size concurrency correctly.  
+- **Queue management:** Keep utilization below 70%, use multiple small queues, enforce max queue lengths, and apply adaptive batching.  
+- **BDP-aware tuning:** Match buffer sizes to bandwidth-delay product to fully utilize network links.  
+- **Hedged requests:** Improve tail latency carefully with caps, jitter, and idempotency to avoid overload.
+
+
+
+## Examples
+
+1. **End-to-End Budget:**  
+   - 200 ms user-facing SLO → 20 ms edge RTT + 10 ms cache + 60 ms compute + 2 parallel calls at 30 ms p99 each + hedging after 40 ms + optional compression if payload size justifies.
+
+2. **Capacity Planning:**  
+   - Median service time 5 ms → μ = 200 requests/sec per core.  
+   - 16 cores → 3,200 RPS capacity.  
+   - Target peak 2,200 RPS (69% utilization) or autoscale earlier for p99 SLO.
+
+3. **Adaptive Batching:**  
+   - Batch when queue has multiple items, dispatch immediately if empty.  
+   - Flush every 10 ms to keep per-item latency ≤ 10 ms.
+
+4. **Load Shedding:**  
+   - Prioritize low-latency interactive flows over background batch jobs.  
+   - Use separate queues and resource pools, dropping non-critical work first during overload.
+
+---
+# Real-World Latency and Throughput Numbers Every Engineer Should Know
+
+Understanding concrete latency and throughput numbers helps engineers make realistic system design decisions. Knowing the order-of-magnitude delays for memory, storage, networks, and protocols is crucial when optimizing for performance.
+
+---
+
+## 1. Memory Access Latencies
+
+Memory access times form the baseline for fast systems:
+
+- **L1 cache:** ~1 nanosecond  
+- **L2 cache:** ~4 nanoseconds  
+- **Main memory:** ~100 nanoseconds  
+
+Storage access is significantly slower:
+
+- **NVMe SSD random read:** 100–200 microseconds  
+- **Spinning disk random seek:** 5–10 milliseconds (~50×–100× slower than SSD)  
+- **Sequential read throughput:**  
+  - Spinning disks: 100–500 MB/s  
+  - NVMe SSDs: 1–7 GB/s  
+
+**Example:** High-frequency trading or performance-critical hot paths need microsecond-level memory access awareness.
+
+---
+
+## 2. Network Latency
+
+Physical distances and routing create fundamental constraints:
+
+- **Same datacenter RTT:** 0.5–2 ms  
+- **Cross availability zone (same region):** 1–5 ms  
+- **Cross region (e.g., US East → US West):** 50–80 ms  
+- **Cross continent (e.g., US → Europe):** 80–150 ms  
+
+### Protocol Overheads
+
+- **TCP handshake:** 1 RTT before data flows  
+  - Example: 60 ms RTT → 60 ms to establish connection
+- **TLS 1.2 full handshake:** adds 2 RTTs (120 ms on 60 ms path)  
+- **TLS 1.3:** reduces to 1 RTT and supports 0 RTT resumption for repeat connections, which is critical for mobile and long-distance users
+- **HTTP/2 & HTTP/3 (QUIC):** reduce head-of-line blocking but increase CPU usage by ~5–10% due to reliability and congestion control overheads.
+
+---
+
+## 3. Network Throughput
+
+Throughput determines how much data can move per second:
+
+- **10 Gbps link:** theoretical max = 1.25 GB/s  
+  - With 1500-byte MTU and protocol overhead → effective ~950 Mbps–1.1 GB/s  
+  - Achieving line rate requires jumbo frames (9 KB MTU) and proper tuning
+- **Packet processing per core:**  
+  - With DPDK/kernel bypass: 1–3 million packets/sec  
+  - Standard Linux networking: 100,000–500,000 packets/sec per core
+
+---
+
+## 4. Database Throughput
+
+Database performance depends on design and workload:
+
+- **Single MySQL/PostgreSQL instance:** 10,000–50,000 TPS for simple queries  
+- **Distributed Cassandra/ScyllaDB cluster:** millions of writes/sec using partitioning and LSM trees  
+  - Optimized for write throughput at the cost of read amplification
+
+---
+
+## Key Takeaways
+
+- **Memory hierarchy:** L1 cache 1 ns, L2 cache 4 ns, main memory 100 ns; SSD random read 100–200 μs, spinning disk 5–10 ms  
+- **Network latency floors:** DC 0.5–2 ms, cross AZ 1–5 ms, cross region 50–80 ms, cross continent 80–150 ms  
+- **Protocol startup costs:** TCP 1 RTT, TLS 1.2 adds 2 RTTs, TLS 1.3 reduces to 1 RTT + 0 RTT resumption  
+- **Network throughput:** 10 Gbps → 1.25 GB/s theoretical, 950 Mbps–1.1 GB/s effective with standard MTU  
+- **Packet processing:** 1–3M packets/sec per core with kernel bypass, 100K–500K with standard Linux  
+- **Database throughput:** single instance 10K–50K TPS, distributed cluster scales to millions/sec with LSM trees
+
+---
+
+## Examples
+
+1. **TLS 1.2 vs 1.3 startup:**  
+   - 60 ms RTT path → TLS 1.2 adds 120 ms (2 RTTs) before data flows  
+   - TLS 1.3 reduces to 60 ms (1 RTT) and enables 0 RTT resumption
+
+2. **Storage tier selection:**  
+   - 10,000 random reads/sec:  
+     - NVMe SSD (150 μs/read) → 1 drive suffices  
+     - Spinning disk (8 ms/read) → ~80 drives needed
+
+3. **Cross-region writes:**  
+   - Synchronous quorum across US East, US West, Europe → 80–150 ms latency per write  
+   - Asynchronous replication → 1–5 ms local latency, but risk of data loss on failover
+
+4. **Compression decision:**  
+   - 100 Mbps link, 1 MB payload → uncompressed 80 ms  
+   - Compress to 500 KB, CPU cost 5 ms → total 45 ms (worthwhile)  
+   - 1 Gbps link → uncompressed 8 ms, compressed 9 ms (not worthwhile)
+---
 
