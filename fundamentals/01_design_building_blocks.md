@@ -23,11 +23,11 @@ This consistency creates a clear and predictable contract between clients and se
 In REST, you don’t invent new actions. Instead, you reuse standard HTTP verbs, each with a well-defined meaning:
 
 | Method | Purpose | Key Property |
-||--|-|
-| GET | Read data | Safe and cacheable |
-| POST | Create new resource | Not idempotent |
-| PUT | Replace entire resource | Idempotent |
-| PATCH | Update part of a resource | Requires version checks |
+|--------|---------|--------------|
+| GET    | Read data | Safe and cacheable |
+| POST   | Create new resource | Not idempotent |
+| PUT    | Replace entire resource | Idempotent |
+| PATCH  | Update part of a resource | Requires version checks |
 | DELETE | Remove resource | Idempotent |
 
 ### Why This Matters
