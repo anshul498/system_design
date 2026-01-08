@@ -135,8 +135,6 @@ Use **optimistic locking**:
 
 This prevents lost updates in concurrent environments.
 
-
-
 ## Key Takeaways
 
 - REST models systems as **resources with stable URLs**
@@ -147,15 +145,13 @@ This prevents lost updates in concurrent environments.
 - Multiple round trips can severely hurt performance
 - REST excels at CRUD and caching, but struggles with complex aggregations
 
-
-
 ## Practical Examples
 
 ### Example 1: Conditional GET with ETag
 ```http
 GET /users/12345
 ETag: "abc123"
-```
+
 Later:
 
 GET /users/12345
@@ -164,33 +160,30 @@ If-None-Match: "abc123"
 Response:
 304 Not Modified
 
-
 Result: No payload, faster response, less bandwidth.
+```
 
-Example 2: Safe Payment Creation with POST
+### Example 2: Safe Payment Creation with POST
 POST /payments
 Idempotency-Key: req_xyz
 
-
 Retry sends the same key
-
 Server returns the same payment ID
 
 Prevents duplicate charges
 
-Example 3: Concurrent PATCH Protection
+### Example 3: Concurrent PATCH Protection
 PATCH /orders/789
 If-Match: "v5"
 
 If server version is "v6" → request fails with 409 Conflict, avoiding data loss.
 
-Example 4: Netflix API Evolution
+### Example 4: Netflix API Evolution
 Original: 20+ REST calls per screen
 After BFFs: 1–2 tailored calls
 App startup time dropped from 8s to 2s
 
-Final Thought
-
+#### Final Thought
 REST is powerful because it is boring, predictable, and simple.
 When your system fits that model, it scales beautifully.
 When it doesn’t, you’ll need complementary patterns to keep performance and developer experience high.
