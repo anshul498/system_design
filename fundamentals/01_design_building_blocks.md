@@ -485,23 +485,31 @@ This can explode into thousands or even millions of backend calls.
 
 ### Preventing Abuse: Cost-Based Rate Limiting
 To protect servers, platforms like Shopify use query cost limits.
+
 How It Works:
 
 Each field has a cost
+
 Simple field: 1 point
+
 Expensive field (external call): 10+ points
+
 Each query has a maximum allowed cost
+
 Clients get a budget that refills over time
 
 Example Cost Calculation
 
 product.title → 1
+
 product.variants → 3
+
 variant.inventory → 10 (external service)
 
 Querying:
 
 Product
+
 5 variants
 Inventory for each variant
 
