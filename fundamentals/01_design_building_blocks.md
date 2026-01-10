@@ -29,9 +29,9 @@ In system design, **availability** and **reliability** are often mentioned toget
   - **MTTR (Mean Time To Repair):** average time to recover from a failure  
 - Relationship to availability:  
 
-\[
-\text{Availability} \approx \frac{\text{MTBF}}{\text{MTBF + MTTR}}
-\]
+```text
+Availability=MTBF/MTBF + MTTR
+```
 
 **Example:** A database may be up all the time but return stale or wrong data — available but not reliable.
 
@@ -39,10 +39,11 @@ In system design, **availability** and **reliability** are often mentioned toget
 
 Two systems can have the same availability but very different user experiences:
 
-| System | Fails | Recovers | MTBF | MTTR | Availability | Reliability |
-|--|-|-|||-||
-| A      | Every hour | 1 second | 1 hour | 1 second | 99.9% | Low (frequent interruptions) |
-| B      | Once/month | 43 minutes | 30 days | 43 minutes | 99.9% | High (rare, predictable failures) |
+| System | Failure Frequency | Recovery Time | MTBF (Mean Time Between Failures) | MTTR (Mean Time To Recover) | Availability | Reliability |
+|------|------------------|---------------|----------------------------------|-----------------------------|--------------|-------------|
+| **A** | Every hour | 1 second | 1 hour | 1 second | **99.9%** | Low (frequent interruptions) |
+| **B** | Once per month | 43 minutes | 30 days | 43 minutes | **99.9%** | High (rare, predictable failures) |
+
 
 - **High availability ≠ high reliability:** A service can be up but serving incorrect or outdated data.  
 - **High reliability ≠ high availability:** A service may produce correct results but be temporarily inaccessible due to network partitions.
