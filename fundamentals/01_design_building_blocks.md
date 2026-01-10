@@ -11,9 +11,9 @@ In system design, **availability** and **reliability** are often mentioned toget
 - Measures **uptime**: the fraction of time your service is up and responding.  
 - Formula:  
 
-\[
-\text{Availability} = \frac{\text{Uptime}}{\text{Total Time}}
-\]
+```
+Availability = Uptime/Total Time
+```
 
 - Often expressed in “nines”:  
   - 99.9% → ~43.2 minutes downtime/month  
@@ -336,10 +336,12 @@ High availability ensures your service keeps running even when parts of your sys
 
 ## 4. Replication Strategies
 
+
 | Type | How It Works | Pros | Cons | Use Cases |
-||-|||--|
-| **Synchronous** | Writes wait for multiple replicas to confirm | Zero data loss (RPO = 0) | Adds 1–5ms latency, reduced availability during partitions | Financial transactions, account balances |
-| **Asynchronous** | Primary acknowledges immediately; replication in background | Low latency, high availability | Possible seconds-minutes of data loss if primary fails | Social feeds, metrics, caches |
+|------|--------------|------|------|-----------|
+| **Synchronous** | Writes wait for multiple replicas to confirm before returning success | Zero data loss (RPO = 0) | Adds 1–5ms latency; reduced availability during network partitions | Financial transactions, account balances |
+| **Asynchronous** | Primary acknowledges immediately; replication happens in the background | Low latency; high availability | Possible seconds to minutes of data loss if primary fails | Social feeds, metrics, caches |
+
 
 ## 5. Load Balancing & Health Management
 
