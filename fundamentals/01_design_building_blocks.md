@@ -117,9 +117,9 @@ Understanding how much downtime your system can tolerate is crucial for balancin
 - When multiple services are **in series** on a request path, **availability multiplies**, reducing overall uptime.  
 - Example: Request flows through Service A → B → C, each at 99.9% availability:
 
-\[
-0.999 \times 0.999 \times 0.999 = 0.997 \ (\text{99.7%})
-\]
+```text
+0.999*0.999*0.999 = 0.997 (99.7%)
+```
 
 - **Impact:** Three services in a row drop your composite availability from 99.9% to 99.7%, increasing your monthly downtime from **43.2 minutes to 129.6 minutes**.  
 - Adding a fourth service drops it further to 99.6% (172.8 minutes).
