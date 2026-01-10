@@ -4196,8 +4196,6 @@ If a simpler pattern can preserve correctness, it will almost always be faster, 
 
 Distributed locks help ensure that **only one server or process performs a critical task at a time**. Redis provides a fast and commonly used way to implement this using a single command that both **acquires a lock** and **sets a timeout** to prevent deadlocks.
 
-This guide explains how it works, why each part matters, and where you should be cautious.
-
 ---
 
 ## The Core Idea Behind Redis Locks
@@ -4236,8 +4234,9 @@ Claims it
 
 Sets a timeout
 
-Python Example: Buying Limited Sneakers
+### Python Example: Buying Limited Sneakers
 
+```text
 Below is a simple Python example using the redis-py library.
 
 import redis
@@ -4278,8 +4277,9 @@ def buy_sneakers(user_id):
 # Simulate two users competing
 buy_sneakers("Alice")
 buy_sneakers("Bob")
+```
 
-Why Releasing the Lock Safely Is Critical
+#### Why Releasing the Lock Safely Is Critical
 
 At first glance, releasing a lock might seem as simple as:
 
@@ -4303,7 +4303,7 @@ Server A finishes and deletes the lock
 
 ❌ Result: Server A just deleted Server B’s lock, even though Server B is still working.
 
-The Role of the Lua Release Script
+#### The Role of the Lua Release Script
 
 To prevent this, Redis locks use a check-before-delete strategy.
 
@@ -4334,7 +4334,7 @@ Works well for most applications
 
 However, in rare failure cases (like Redis crashing and restarting quickly), it’s possible for two clients to think they hold the lock.
 
-When You Should Be Extra Careful
+#### When You Should Be Extra Careful
 
 Avoid simple Redis locks if:
 
@@ -4356,7 +4356,7 @@ Consul
 
 These systems favor CP (Consistency + Partition Tolerance) and are designed for high-risk coordination.
 
-Summary
+#### Summary
 
 Redis distributed locks use SET NX PX for atomic lock acquisition
 
@@ -4371,7 +4371,5 @@ Great for performance and simplicity
 Not suitable for extremely high-stakes correctness scenarios
 
 Redis locks are fast and practical—but only safe when used correctly and for the right problems.
-
----
 
 ---
