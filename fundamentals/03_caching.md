@@ -5996,6 +5996,183 @@ Cache settings depend on **key popularity**:
      ```  
    - Well within origin capacity.
 ---
+# Blog 
+
+https://blog.bytebytego.com/p/how-uber-serves-over-150-million?utm_source=post-email-title&publication_id=817132&post_id=183290309&utm_campaign=email-post-title&isFreemail=true&r=2vphz&triedRedirect=true&utm_medium=email
+
+# How Uber Serves 150+ Million Reads per Second  
+### (Integrated Cache Architecture – ByteByteGo Summary)
+
+## Overview
+
+Uber operates at massive scale, serving **over 150 million reads per second** across its platform. To achieve this with **low latency** and **strong consistency**, Uber built a sophisticated caching system called **CacheFront**, sitting in front of its primary storage system.
+
+This document summarizes the key architectural ideas, challenges, and solutions behind Uber’s high-performance read infrastructure.
+
+---
+
+## Why Caching Is Critical at Uber Scale
+
+Uber’s applications (ride matching, trip history, driver status, pricing, etc.) are **read-heavy** and **latency-sensitive**.
+
+### Problems with Direct Database Reads
+- Databases cannot handle extreme read volumes efficiently.
+- High latency impacts real-time user experience.
+- Scaling databases for reads is expensive.
+
+### Solution
+Introduce a **highly optimized in-memory cache** that serves most read requests without touching the database.
+
+---
+
+## High-Level Architecture
+
+Uber’s read path consists of **three major layers**:
+
+Client
+↓
+Query Engine (Stateless Services)
+↓
+CacheFront (Redis-based cache)
+↓
+Docstore (MySQL clusters)
+
+
+### 1. Query Engine
+- Stateless application services.
+- Receives read requests from clients.
+- Delegates data access to CacheFront.
+
+### 2. CacheFront
+- Primary caching layer.
+- Checks Redis first:
+  - **Cache hit** → return data immediately.
+  - **Cache miss** → fetch from MySQL, populate cache, return data.
+- Achieves cache hit rates of **99.9%+**.
+
+### 3. Storage Engine (Docstore)
+- Backed by MySQL.
+- Source of truth for all persistent data.
+
+---
+
+## Read Path Flow
+
+1. Client sends read request.
+2. Query engine forwards request to CacheFront.
+3. CacheFront:
+   - Returns cached value if present.
+   - Otherwise fetches from MySQL and caches the result.
+4. Response returned to client with very low latency.
+
+---
+
+## The Hard Part: Cache Invalidation
+
+Caching reads is easy. **Keeping cached data correct is hard.**
+
+### Why Invalidation Is Difficult
+- Data updates can make cached values stale.
+- Uber supports:
+  - **Point writes** (single known row updates).
+  - **Conditional writes** (multiple rows affected, unknown ahead of time).
+
+---
+
+## Original Approach: Asynchronous Invalidation
+
+Uber initially relied on:
+- **Flux** (a CDC system tailing MySQL binlogs).
+- TTL-based cache expiration.
+
+### Problems
+- CDC-based invalidation is **eventually consistent**.
+- Cache entries could remain stale until:
+  - Flux processes the change, or
+  - TTL expires.
+
+This was insufficient for strict consistency requirements.
+
+---
+
+## Key Innovations for Strong Consistency
+
+Uber introduced **two major improvements**.
+
+---
+
+## 1. Soft Deletes + Monotonic Timestamps
+
+### What Changed
+- Hard deletes replaced with **soft deletes**.
+- Every write transaction assigned a **monotonically increasing timestamp**.
+
+### Benefits
+- Uber can precisely determine **which rows changed** during a transaction.
+- Enables accurate cache key invalidation.
+
+---
+
+## 2. Synchronous Cache Invalidation
+
+### New Write Path
+1. Write request updates MySQL.
+2. Modified keys are identified during the transaction.
+3. CacheFront **synchronously invalidates Redis entries** before completing the write.
+
+This guarantees:
+- **Read-your-own-writes**
+- Minimal stale reads
+
+---
+
+## Hybrid Invalidation Strategy
+
+Uber combines **three mechanisms**:
+
+1. **Synchronous invalidation** (strongest guarantee)
+2. **CDC-based invalidation (Flux)** as a fallback
+3. **TTL expiration** as a safety net
+
+This layered approach balances:
+- Performance
+- Reliability
+- Consistency
+
+---
+
+## Performance Results
+
+- **150+ million reads per second** during peak traffic.
+- Cache hit rates frequently exceed **99.9%**.
+- Strong consistency with minimal added write latency.
+
+---
+
+## Key Takeaways
+
+- Massive scale requires aggressive caching.
+- Cache invalidation is the hardest problem in distributed systems.
+- Hybrid strategies outperform single-solution designs.
+- Strong consistency and high performance **can coexist** with careful engineering.
+
+---
+
+## Lessons You Can Apply
+
+- Use caches aggressively for read-heavy workloads.
+- Prefer **synchronous invalidation** when consistency matters.
+- Combine TTLs, CDC, and direct invalidation for safety.
+- Track write metadata to enable precise cache management.
+
+---
+
+## References
+
+- Uber Engineering Blog
+- ByteByteGo – *How Uber Serves Over 150 Million Reads per Second*
+
+
 
 
 
