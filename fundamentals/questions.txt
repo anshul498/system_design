@@ -1,0 +1,5 @@
+1. User management. How to design masking or other policies for user.
+2. API versioning. how to onbaord consumers to new version in case of breaking changes.
+3. Authentication Mechanisms
+4. Idempotency
+5. Logging, Error Strategy
